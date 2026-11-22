@@ -537,6 +537,17 @@ def forward_loop(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | None 
 # Prefill, path 2: chunked parallel scan
 # --------------------------------------------------------------------------------------
 
+def _same_token_qk(q: mx.array, k: mx.array) -> mx.array:
+    """Per-token R x R dot products q_r·k_r'. q, k: (..., R, N) -> (..., R, R).
+
+    R > 1: a batched matmul (the broadcast product would materialize (..., R, R, N), 0.8 GB for
+    MIMO at 4096 tokens). R = 1: the elementwise sum, no larger than q, and the same operations as
+    the SISO code before MIMO (matmul accumulates in a different order, ~1e-7 relative)."""
+    if q.shape[-2] == 1:
+        return mx.sum(q * k, axis=-1)[..., None]
+    return q @ k.swapaxes(-1, -2)
+
+
 def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
                   prec: Precision = FP32, quant: QuantConfig | None = None, phase: str = "prefill",
                   record: dict | None = None, chunk_size: int | None = None) -> tuple[mx.array, LayerState]:
@@ -619,8 +630,7 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     x_r = heads_first(up(x, xp, 2))                                     # (B, H, L, R, P)
     # Same-token term: the R x R operator D·I + γ_t q_t k_tᵀ applied to x_t (q·k is rotation-invariant).
     # Written so that R = 1 is the scalar (D + γ_t q_t·k_t) x_t, the same operations as before MIMO.
-    qh_u, kh_u = heads_first(q), heads_first(k)                        # (B, H, L, R, N)
-    qk_same = mx.sum(qh_u[..., :, None, :] * kh_u[..., None, :, :], axis=-1)   # (B, H, L, R, R)
+    qk_same = _same_token_qk(heads_first(q), heads_first(k))           # (B, H, L, R, R)
     same_op = w("D")[None, :, None, None, None] * mx.eye(R) + gamma[..., None, None] * qk_same
     y_same = same_op @ x_r                                              # (B, H, L, R, P)
 
@@ -664,14 +674,18 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     _rec(record, f"{prefix}.out_proj.out0", out)
 
     # σ_{L-1} = 0, so S'_{L-1} = S_{L-1}. Raw state; the caller writes it (finish_prefill).
-    new = LayerState(angle=final_angle, ssm=S, k=k_rot[:, -1], v=x[:, -1])
+    # contiguous(): a slice is a view that keeps its whole (B, L, ...) parent buffer alive, which the
+    # cache would otherwise pin for every layer (MIMO at 4096 tokens: k_rot alone is 0.2 GB/layer).
+    new = LayerState(angle=mx.contiguous(final_angle), ssm=S, k=mx.contiguous(k_rot[:, -1]),
+                     v=mx.contiguous(x[:, -1]))
     return out, new
 
 
 def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | None = None,
                     prec: Precision = FP32, quant: QuantConfig | None = None,
                     record: dict | None = None, logits: bool | str = True, chunk_size: int | None = None):
-    """Prefill with the chunked scan, layer by layer over the whole sequence. input_ids: (B, L).
+    """Prefill with the chunked scan, layer by layer over the whole sequence (each layer evaluated
+    before the next, to bound memory). input_ids: (B, L).
 
     Returns (final_hidden (B, L, D), logits (B, L, V) | (B, 1, V) for "last" | None, cache).
     Same contract as forward_loop. chunk_size None = cfg.chunk_size (64 SISO, 16 MIMO, as CUDA).
@@ -686,6 +700,10 @@ def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | No
     for i in range(cfg.n_layer):
         h, res, st = block_step(cfg, p, i, h, res, cache[i], prec, quant, "prefill", per_call, mixer)
         new_cache.append(st)
+        # Evaluate layer by layer: one lazy graph over all layers keeps every layer's full-sequence
+        # intermediates alive (MIMO at 4096 tokens: 7.5 GB above the weights vs 1.7 GB). No effect
+        # on values.
+        mx.eval(h, res, st.arrays())
     final_hidden, out = lm_head(cfg, p, h, res, prec, per_call, logits)
     if record is not None:
         record.update({name: vals[0] for name, vals in per_call.items()})
