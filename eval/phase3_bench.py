@@ -8,7 +8,7 @@ a 128-token prefill (eval/bench.py:bench_decode), plus chunked prefill at 1024 /
     biases and mimo_x/z/o of the dropped ranks are removed and cfg.mimo_rank changes, so the
     compute really shrinks. Per layer, the ranks kept are the most important by the layer-level
     one-rank ablation KL of eval/rank_study.py (results/rank_contrib_layer.csv). No retraining.
-  * W4 drafts: every 2-D matrix, incl. the tied embedding / lm_head, as real 4-bit weights
+  * W4 drafts: every 2-D matrix, incl. the tied embedding / lm_head (or with it kept bf16), as real 4-bit weights
     (mx.quantize affine groups of 64, mx.quantized_matmul; M.quantize_params). MLX's quantization
     is per group of input columns, so per-output-channel 4-bit is not available as a real kernel
     (group sizes 32 / 64 / 128); the fake-quant per-channel W4 has bf16 weights and therefore the
@@ -42,7 +42,7 @@ def rank_order(path: Path, n_layer: int, R: int) -> list[list[int]]:
     with open(path) as f:
         for row in csv.DictReader(f):
             kl[int(row["layer"]), int(row["rank"])] = float(row["kl"])
-    return [list(np.argsort(-kl[i])) for i in range(n_layer)]
+    return [[int(r) for r in np.argsort(-kl[i])] for i in range(n_layer)]
 
 
 def truncate_rank(cfg, p, keep_per_layer: list[list[int]]):
@@ -103,6 +103,7 @@ def main(args):
     cs, ps = M.load_model("weights/siso-187m-mlx", prec=PREC)
     rows.append(measure("siso R1 bf16", cs, ps, None, ev))
     rows.append(measure("siso R1 W4 (mx.quantize g64)", cs, M.quantize_params(ps), (cs, ps), ev))
+    rows.append(measure("siso R1 W4 blocks, bf16 emb/lm_head", cs, M.quantize_params(ps, embedding=False), (cs, ps), ev))
     cm, pm = M.load_model("weights/mimo-187m-mlx", prec=PREC)
     order = rank_order(args.out / "rank_contrib_layer.csv", cm.n_layer, cm.mimo_rank)
     ref = (cm, pm)
@@ -111,6 +112,8 @@ def main(args):
         c, p = truncate_rank(cm, pm, [o[:r] for o in order])
         rows.append(measure(f"mimo R{r} bf16 (truncated)", c, p, ref, ev))
     rows.append(measure("mimo R4 W4 (mx.quantize g64)", cm, M.quantize_params(pm), ref, ev))
+    rows.append(measure("mimo R4 W4 blocks, bf16 emb/lm_head", cm, M.quantize_params(pm, embedding=False), ref, ev))
+    rows.append(measure("mimo R4 W8 (mx.quantize g64)", cm, M.quantize_params(pm, bits=8), ref, ev))
     c1, p1 = truncate_rank(cm, pm, [o[:1] for o in order])
     rows.append(measure("mimo R1 W4 (mx.quantize g64)", c1, M.quantize_params(p1), ref, ev))
     write_json(args.out / "phase3_bench.json", {"meta": {"precision": PREC.name, "decode": "compiled",

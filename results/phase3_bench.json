@@ -1,0 +1,143 @@
+{
+  "meta": {
+    "precision": "native_bf16",
+    "decode": "compiled",
+    "quality_windows": "2 x 2048"
+  },
+  "rows": [
+    {
+      "config": "siso R1 bf16",
+      "mimo_rank": 1,
+      "weight_mb": 373.892352,
+      "decode_ms": 3.33491648780182,
+      "decode_tok_s": 299.85758373791873,
+      "decode_eff_gb_s": 112.11445724880737,
+      "prefill1024_ms": 84.19329195749015,
+      "prefill4096_ms": 338.623832911253,
+      "prefill4096_peak_gb": 1.072887552
+    },
+    {
+      "config": "siso R1 W4 (mx.quantize g64)",
+      "mimo_rank": 1,
+      "weight_mb": 105.43488,
+      "decode_ms": 2.270333468914032,
+      "decode_tok_s": 440.46392906251333,
+      "decode_eff_gb_s": 46.440261505034606,
+      "prefill1024_ms": 81.62704098504037,
+      "prefill4096_ms": 346.40924993436784,
+      "prefill4096_peak_gb": 1.179399936,
+      "kl_vs_full": 0.13646822982136708,
+      "dnll_vs_full": 0.12855957739520818,
+      "top1_agreement_vs_full": 0.650146484375
+    },
+    {
+      "config": "siso R1 W4 blocks, bf16 emb/lm_head",
+      "mimo_rank": 1,
+      "weight_mb": 247.029504,
+      "decode_ms": 3.0259580234996974,
+      "decode_tok_s": 330.4738506727339,
+      "decode_eff_gb_s": 81.63679141665551,
+      "prefill1024_ms": 83.85670802090317,
+      "prefill4096_ms": 347.1427080221474,
+      "prefill4096_peak_gb": 1.123972864,
+      "kl_vs_full": 0.12220394468023521,
+      "dnll_vs_full": 0.12116498744580895,
+      "top1_agreement_vs_full": 0.792724609375
+    },
+    {
+      "config": "mimo R4 bf16",
+      "mimo_rank": 4,
+      "weight_mb": 375.661824,
+      "decode_ms": 3.268437518272549,
+      "decode_tok_s": 305.95659069796903,
+      "decode_eff_gb_s": 114.93621092642049,
+      "prefill1024_ms": 245.83066708873957,
+      "prefill4096_ms": 964.167624944821,
+      "prefill4096_peak_gb": 2.618397804
+    },
+    {
+      "config": "mimo R2 bf16 (truncated)",
+      "mimo_rank": 2,
+      "weight_mb": 365.192448,
+      "decode_ms": 3.1351245124824345,
+      "decode_tok_s": 318.96659798311686,
+      "decode_eff_gb_s": 116.48419274768632,
+      "prefill1024_ms": 193.47904110327363,
+      "prefill4096_ms": 748.6370420083404,
+      "prefill4096_peak_gb": 1.903533444,
+      "kl_vs_full": 3.5423672711112886,
+      "dnll_vs_full": 3.64055377128534,
+      "top1_agreement_vs_full": 0.174560546875
+    },
+    {
+      "config": "mimo R1 bf16 (truncated)",
+      "mimo_rank": 1,
+      "weight_mb": 359.95776,
+      "decode_ms": 3.058145986869931,
+      "decode_tok_s": 326.99550783169724,
+      "decode_eff_gb_s": 117.7045705291602,
+      "prefill1024_ms": 121.9135409919545,
+      "prefill4096_ms": 468.727583065629,
+      "prefill4096_peak_gb": 1.485454992,
+      "kl_vs_full": 5.405476397689199,
+      "dnll_vs_full": 5.621745305368677,
+      "top1_agreement_vs_full": 0.09619140625
+    },
+    {
+      "config": "mimo R4 W4 (mx.quantize g64)",
+      "mimo_rank": 4,
+      "weight_mb": 107.204352,
+      "decode_ms": 2.491687540896237,
+      "decode_tok_s": 401.33443041590573,
+      "decode_eff_gb_s": 43.024797548026264,
+      "prefill1024_ms": 253.72150004841387,
+      "prefill4096_ms": 969.6110839722678,
+      "prefill4096_peak_gb": 2.788488268,
+      "kl_vs_full": 0.12152461815226845,
+      "dnll_vs_full": 0.14074343559332192,
+      "top1_agreement_vs_full": 0.695068359375
+    },
+    {
+      "config": "mimo R4 W4 blocks, bf16 emb/lm_head",
+      "mimo_rank": 4,
+      "weight_mb": 248.798976,
+      "decode_ms": 3.083250019699335,
+      "decode_tok_s": 324.33308801130426,
+      "decode_eff_gb_s": 80.69374018013038,
+      "prefill1024_ms": 248.67404205724597,
+      "prefill4096_ms": 974.9265420250595,
+      "prefill4096_peak_gb": 2.733065292,
+      "kl_vs_full": 0.10361467265195323,
+      "dnll_vs_full": 0.11837460333481431,
+      "top1_agreement_vs_full": 0.818359375
+    },
+    {
+      "config": "mimo R4 W8 (mx.quantize g64)",
+      "mimo_rank": 4,
+      "weight_mb": 200.580864,
+      "decode_ms": 2.698124968446791,
+      "decode_tok_s": 370.62775508714196,
+      "decode_eff_gb_s": 74.34083533775934,
+      "prefill1024_ms": 248.8851670641452,
+      "prefill4096_ms": 980.5256249383092,
+      "prefill4096_peak_gb": 2.88177262,
+      "kl_vs_full": 0.0017838230602849614,
+      "dnll_vs_full": -0.001470946241170168,
+      "top1_agreement_vs_full": 0.969482421875
+    },
+    {
+      "config": "mimo R1 W4 (mx.quantize g64)",
+      "mimo_rank": 1,
+      "weight_mb": 101.674752,
+      "decode_ms": 2.396479481831193,
+      "decode_tok_s": 417.2787656149186,
+      "decode_eff_gb_s": 42.426715008762976,
+      "prefill1024_ms": 128.2667920459062,
+      "prefill4096_ms": 490.1145410258323,
+      "prefill4096_peak_gb": 1.651793552,
+      "kl_vs_full": 5.519259682085249,
+      "dnll_vs_full": 5.7764956736937165,
+      "top1_agreement_vs_full": 0.04150390625
+    }
+  ]
+}

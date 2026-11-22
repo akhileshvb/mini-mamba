@@ -136,12 +136,14 @@ class QWeight:
         return out.reshape(*idx.shape, self.shape[1])
 
 
-def quantize_params(params: dict, bits: int = 4, group_size: int = 64) -> dict:
-    """Real low-bit weights: every 2-D matrix (block Linears and the tied embedding / lm_head) as
-    a QWeight via mx.quantize; scales/biases in the matrix's current dtype. Re-ties lm_head."""
+def quantize_params(params: dict, bits: int = 4, group_size: int = 64, embedding: bool = True) -> dict:
+    """Real low-bit weights: every 2-D matrix (block Linears and, if `embedding`, the tied
+    embedding / lm_head) as a QWeight via mx.quantize; scales/biases in the matrix's current dtype.
+    Re-ties lm_head."""
     out = {}
     for k, v in params.items():
-        if v.ndim == 2 and k != "lm_head.weight" and not isinstance(v, QWeight):
+        skip = k == "lm_head.weight" or (k == "backbone.embedding.weight" and not embedding)
+        if v.ndim == 2 and not skip and not isinstance(v, QWeight):
             wq, sc, bi = mx.quantize(v, group_size=group_size, bits=bits)
             out[k] = QWeight(wq, sc, bi, group_size, bits, tuple(v.shape))
         else:
