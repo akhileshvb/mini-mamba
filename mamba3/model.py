@@ -1,8 +1,10 @@
-"""Mamba-3 SISO in MLX.
+"""Mamba-3 (SISO and MIMO) in MLX.
 
 Mirrors mamba3/reference_torch.py 1:1: same function names, same params dict keyed by the
 original checkpoint keys, same `record` names. See docs/mamba3_math.md for the equations; the
 section numbers (§) in comments refer to it.
+
+SISO is the R = 1 case of the same code (no mimo_x/z/o params = ones, as CUDA's step() uses).
 
 Differences from the torch reference, all deliberate:
   * Functional cache. `LayerState` is a frozen dataclass of four mx.arrays and every function
@@ -69,10 +71,13 @@ class Precision:
                  (mamba3_mimo_rotary_step.py:198-199). The chunked prefill kernel keeps them fp32.
       step_trap: decode only. step() computes sigmoid(trap) in bf16 (mamba3.py:285). The chunked
                  kernel computes it in fp32 (mamba3_siso_fwd.py:297-302).
-      prefill_kernel: forward_chunked only. The bf16 operands inside the chunked Triton kernel
+      prefill_kernel: forward_chunked, SISO only. The bf16 operands inside the chunked Triton kernel
                  (Q_store/K_store are bf16, mamba3_siso_fwd.py:612-613): rotated q (L351);
                  k_rot*scale (L336-337); the carried state for the readout (L406); the intra-chunk
                  scores before @V (L418); the decayed V for the state update (L441-443).
+                 (MIMO's TileLang kernel rounds at other places, mamba3_mimo_fwd.py; not emulated.)
+      With cfg.fused_add_norm False (the MIMO checkpoint), `act` also rounds the input of every
+      block norm and norm_f to bf16 (block.py:52-53, mixer_seq_simple.py:205).
     Not emulated: PTX tanh/sin/cos/sigmoid/exp2 approximations, TF32 in fp32 tl.dot, accumulation
     order. forward_loop has no kernel-internal roundings to emulate (CUDA has no such path).
     """
@@ -276,6 +281,42 @@ def rotate_pairwise(t: mx.array, angle: mx.array) -> mx.array:
     return mx.concatenate([rotated, rest], axis=-1)
 
 
+def rotate_halves(t: mx.array, angle: mx.array) -> mx.array:
+    """Rotate pairs (i, i + N/2), i < S, of `t` by angle[..., i]; all other dims pass through.
+
+    The MIMO convention (mamba3_mimo_rotary_step.py:300-324, mamba3_mimo_fwd.py:265-275)."""
+    S, half = angle.shape[-1], t.shape[-1] // 2
+    t0, t1 = t[..., :half], t[..., half:]
+    cos, sin = mx.cos(angle), mx.sin(angle)
+    r0 = t0[..., :S] * cos - t1[..., :S] * sin
+    r1 = t0[..., :S] * sin + t1[..., :S] * cos
+    return mx.concatenate([r0, t0[..., S:], r1, t1[..., S:]], axis=-1)
+
+
+def rotate(cfg: Config, t: mx.array, angle: mx.array) -> mx.array:
+    """The model's RoPE convention: interleaved pairs for SISO, halves for MIMO."""
+    return rotate_pairwise(t, angle) if cfg.rotate_pairwise else rotate_halves(t, angle)
+
+
+def mimo_proj(p: dict, prefix: str, name: str) -> mx.array | None:
+    """mimo_{x,z,o} as (R, H, P), or None for SISO (= ones)."""
+    w = p.get(f"{prefix}.mimo_{name}")
+    return None if w is None else w.transpose(1, 0, 2)
+
+
+def up(t: mx.array, w: mx.array | None, axis: int) -> mx.array:
+    """Insert the rank axis at `axis` (t[..., H, P] -> [..., R, H, P]) and scale rank r by w[r]
+    (w: (R, H, P)). SISO (w None): just the new size-1 axis."""
+    t = mx.expand_dims(t, axis)
+    return t if w is None else t * w
+
+
+def norm_input(cfg: Config, res: mx.array, prec: "Precision") -> mx.array:
+    """What a block norm / norm_f reads. Non-fused add+norm casts the fp32 residual to the weight
+    dtype first (block.py:52-53); the fused kernel reads it in fp32."""
+    return _bf16(res, prec.act and not cfg.fused_add_norm)
+
+
 def split_in_proj(cfg: Config, zxbc: mx.array) -> list[mx.array]:
     """Split the last dim into [z, x, B, C, dd_dt, dd_A, trap, angles] (mamba3.py:106)."""
     bounds, acc = [], 0
@@ -297,7 +338,7 @@ def _rec(record: dict | None, name: str, value: mx.array) -> None:
 def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
                prec: Precision = FP32, quant: QuantConfig | None = None, phase: str = "step",
                record: dict | None = None) -> tuple[mx.array, LayerState]:
-    """One Mamba-3 SISO token update. u: (B, d_model). Returns (out (B, d_model), new state).
+    """One Mamba-3 token update. u: (B, d_model). Returns (out (B, d_model), new state).
 
     phase="step":    decode. Applies the step-kernel roundings and writes the state to the cache.
     phase="prefill": a token inside a prefill. Uses the chunked-kernel roundings; the returned
@@ -341,25 +382,30 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
     inc = math.pi * mx.tanh(ang_raw.astype(F32))[:, None, :] * dt[:, :, None]   # (B, H, S)
     inc = fq(quant, f"{prefix}.angle_inc", inc)
     angle = st.angle.astype(F32) + inc
-    k = _bf16(rotate_pairwise(k, angle[:, None]), prec.step_qk and in_step)
-    q = _bf16(rotate_pairwise(q, angle[:, None]), prec.step_qk and in_step)
+    k = _bf16(rotate(cfg, k, angle[:, None]), prec.step_qk and in_step)    # (B, R, H, N)
+    q = _bf16(rotate(cfg, q, angle[:, None]), prec.step_qk and in_step)
     if prec.wrap_angles:
         angle = wrap_angle(angle)
 
-    # §5 trapezoidal state update in fp32 (SISO: R == 1, so take rank 0)
+    # §5 trapezoidal state update in fp32. Rank r sees x_r = x * mimo_x[r]; the R outer products
+    # sum into one state (selective_state_update_fused_ref_v2, mamba3_step_fn.py:741-813).
+    xp, zp, op = (mimo_proj(p, prefix, n) for n in ("x", "z", "o"))
     alpha = mx.exp(A * dt)
     beta = (1 - trap) * dt * alpha
     gamma = trap * dt
-    k0, q0, k_prev = k[:, 0], q[:, 0], st.k[:, 0].astype(F32)      # (B, H, N)
-    outer_prev = st.v.astype(F32)[..., :, None] * k_prev[..., None, :]   # (B, H, P, N)
-    outer_cur = x[..., :, None] * k0[..., None, :]
+    to_hrn = lambda t: t.transpose(0, 2, 1, 3)                       # (B, R, H, ·) -> (B, H, R, ·)  # noqa: E731
+    x_r, v_r = up(x, xp, 1), up(st.v.astype(F32), xp, 1)             # (B, R, H, P)
+    outer_prev = to_hrn(v_r).swapaxes(-1, -2) @ to_hrn(st.k.astype(F32))   # (B, H, P, N)
+    outer_cur = to_hrn(x_r).swapaxes(-1, -2) @ to_hrn(k)
     ssm = (alpha[..., None, None] * st.ssm.astype(F32)
            + beta[..., None, None] * outer_prev
            + gamma[..., None, None] * outer_cur)
 
-    # §6 readout with post-update state, D skip, SiLU gate
-    y = (ssm @ q0[..., None])[..., 0] + w("D")[None, :, None] * x
-    y = _bf16(y * silu(z), prec.act)
+    # §6 per-rank readout with the post-update state, D skip, SiLU gate; down-project over ranks
+    y_r = (ssm[:, None] @ q[..., None])[..., 0] + w("D")[None, None, :, None] * x_r   # (B, R, H, P)
+    y_r = y_r * silu(up(z, zp, 1))
+    y = y_r[:, 0] if op is None else mx.sum(y_r * op, axis=1)       # (B, H, P)
+    y = _bf16(y, prec.act)
 
     # §7 out_proj
     y = y.reshape(Bsz, H * P)
@@ -396,19 +442,19 @@ def gated_mlp(p: dict, prefix: str, h: mx.array, prec: Precision = FP32,
 def block_step(cfg: Config, p: dict, i: int, h: mx.array, res: mx.array | None, st: LayerState,
                prec: Precision = FP32, quant: QuantConfig | None = None, phase: str = "step",
                record: dict | None = None, mixer: Callable = mixer_step):
-    """Block with the fused add+norm convention (block.py:57-88). Returns (mlp_out, residual, state).
+    """Block: add -> norm -> mixer -> add -> norm -> MLP (block.py:44-88). Returns (mlp_out, residual, state).
 
     Shape-agnostic apart from `mixer`: (B, D) with mixer_step, (B, L, D) with mixer_chunked.
     """
     pre = f"backbone.layers.{i}"
     _rec(record, f"{pre}.in0", h)
     res = h.astype(F32) if res is None else h + res     # residual stream in fp32 (residual_in_fp32)
-    h = _bf16(rms_norm(res, p[f"{pre}.norm.weight"], cfg.norm_eps), prec.act)
+    h = _bf16(rms_norm(norm_input(cfg, res, prec), p[f"{pre}.norm.weight"], cfg.norm_eps), prec.act)
     _rec(record, f"{pre}.mixer.in0", h)
     h, st = mixer(cfg, p, f"{pre}.mixer", h, st, prec, quant, phase, record)
     _rec(record, f"{pre}.mixer.out0", h)
     res = h + res
-    h = _bf16(rms_norm(res, p[f"{pre}.norm2.weight"], cfg.norm_eps), prec.act)
+    h = _bf16(rms_norm(norm_input(cfg, res, prec), p[f"{pre}.norm2.weight"], cfg.norm_eps), prec.act)
     _rec(record, f"{pre}.mlp.in0", h)
     h = gated_mlp(p, f"{pre}.mlp", h, prec, record)
     _rec(record, f"{pre}.mlp.out0", h)
@@ -423,7 +469,7 @@ def lm_head(cfg: Config, p: dict, h: mx.array, res: mx.array, prec: Precision = 
 
     logits: True = every position; "last" = only the last position along axis -2 (for (B, L, D)
     input; shape (B, 1, V)); False = none. Logits are in prec.dtype."""
-    final_hidden = _bf16(rms_norm(h + res, p["backbone.norm_f.weight"], cfg.norm_eps), prec.act)
+    final_hidden = _bf16(rms_norm(norm_input(cfg, h + res, prec), p["backbone.norm_f.weight"], cfg.norm_eps), prec.act)
     _rec(record, "lm_head.in0", final_hidden)
     out = None
     if logits:
@@ -493,29 +539,33 @@ def forward_loop(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | None 
 
 def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
                   prec: Precision = FP32, quant: QuantConfig | None = None, phase: str = "prefill",
-                  record: dict | None = None, chunk_size: int = 64) -> tuple[mx.array, LayerState]:
+                  record: dict | None = None, chunk_size: int | None = None) -> tuple[mx.array, LayerState]:
     """The mixer over a whole sequence u: (B, L, d_model), starting from state `st`.
 
     Same math as L calls of mixer_step(phase="prefill"), reorganized (docs/mamba3_math.md §5).
-    The term β_{t+1} x_t⊗k_t that token t+1 adds is α_{t+1}·(1-trap_{t+1})dt_{t+1} x_t⊗k_t, so
-    fold it into step t:
+    The term β_{t+1} Σ_r x_{t,r}⊗k_{t,r} that token t+1 adds is α_{t+1}·(1-trap_{t+1})dt_{t+1}
+    times that sum, so fold it into step t:
 
-        S'_t = α_t S'_{t-1} + scale_t x_t⊗k_t,    scale_t = γ_t + σ_t,   σ_t = (1-trap_{t+1}) dt_{t+1}
-        S_t  = S'_t - σ_t x_t⊗k_t                 (σ_{L-1} = 0: there is no next token yet)
-        y_t  = S_t q_t + D x_t = Σ_{s<t} exp(cs_t-cs_s) scale_s (q_t·k_s) x_s      (strictly causal)
-                               + exp(cs_t) q_t·S'_{chunk start}                     (carried state)
-                               + (D + γ_t q_t·k_t) x_t                              (diagonal)
+        S'_t = α_t S'_{t-1} + scale_t Σ_r x_{t,r}⊗k_{t,r},   scale_t = γ_t + σ_t,   σ_t = (1-trap_{t+1}) dt_{t+1}
+        S_t  = S'_t - σ_t Σ_r x_{t,r}⊗k_{t,r}               (σ_{L-1} = 0: there is no next token yet)
+        y_{t,r} = S_t q_{t,r} + D x_{t,r}
+                = Σ_{s<t} Σ_r' exp(cs_t-cs_s) scale_s (q_{t,r}·k_{s,r'}) x_{s,r'}     (strictly causal)
+                  + exp(cs_t) q_{t,r}·S'_{chunk start}                                (carried state)
+                  + γ_t Σ_r' (q_{t,r}·k_{t,r'}) x_{t,r'} + D x_{t,r}                   (same token)
 
-    cs = cumsum(A·dt) within the chunk. The cached (k, v) from before the prefill enter through
-    S'_{-1} = S_{-1} + σ_{-1} v⊗k, with σ_{-1} = (1-trap_0) dt_0. This is the form of the CUDA
-    kernel (mamba3_siso_fwd.py:275-450), so Precision.prefill_kernel can round its bf16 operands
-    at the same places.
+    with x_{t,r} = x_t * mimo_x[r] and cs = cumsum(A·dt) within the chunk. Ranks are folded into the
+    chunk's time axis (row t·R + r), as the TileLang kernel does (mamba3_mimo_fwd.py: fused_chunk_size
+    = chunk_size·R); SISO is R = 1. The cached (k, v) from before the prefill enter through
+    S'_{-1} = S_{-1} + σ_{-1} Σ_r v_r⊗k_r, with σ_{-1} = (1-trap_0) dt_0. For SISO this is the form of
+    the CUDA Triton kernel (mamba3_siso_fwd.py:275-450), so Precision.prefill_kernel can round its
+    bf16 operands at the same places. chunk_size defaults to cfg.chunk_size (CUDA's).
     """
     assert phase == "prefill"
     Bsz, L, _ = u.shape
     H, P, N, G, R = cfg.nheads, cfg.headdim, cfg.d_state, cfg.ngroups, cfg.mimo_rank
-    assert R == 1, "SISO only"
+    chunk_size = cfg.chunk_size if chunk_size is None else chunk_size
     w = lambda name: p[f"{prefix}.{name}"]  # noqa: E731
+    xp, zp, op = (mimo_proj(p, prefix, n) for n in ("x", "z", "o"))   # (R, H, P) or None
 
     # §1-§3: identical per-token math, vectorized over L
     zxbc = _lin(u, w("in_proj.weight"), prec)
@@ -538,10 +588,10 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     _rec(record, f"{prefix}.C_norm.out0", C)
     B = mx.repeat(B, H // G, axis=3)                                   # (B, L, R, H, N)
     C = mx.repeat(C, H // G, axis=3)
-    k = (B + w("B_bias").transpose(1, 0, 2))[:, :, 0]                  # (B, L, H, N), rank 0
-    q = (C + w("C_bias").transpose(1, 0, 2))[:, :, 0]
+    k = B + w("B_bias").transpose(1, 0, 2)                             # (B, L, R, H, N)
+    q = C + w("C_bias").transpose(1, 0, 2)
 
-    # §4: cumulative angle at every position, rotate
+    # §4: cumulative angle at every position, rotate (broadcast over R)
     inc = math.pi * mx.tanh(ang_raw.astype(F32))[:, :, None, :] * dt[..., None]   # (B, L, H, S)
     inc = fq(quant, f"{prefix}.angle_inc", inc)
     if prec.wrap_angles:
@@ -556,8 +606,8 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     else:
         angles = st.angle.astype(F32)[:, None] + mx.cumsum(inc, axis=1)
         final_angle = angles[:, -1]
-    k_rot = rotate_pairwise(k, angles)
-    q_rot = rotate_pairwise(q, angles)
+    k_rot = rotate(cfg, k, angles[:, :, None])
+    q_rot = rotate(cfg, q, angles[:, :, None])
 
     # §5: per-token scalars, heads-first (B, H, L)
     a = (A * dt).transpose(0, 2, 1)                                    # log-decay
@@ -565,53 +615,66 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     gamma = trap_h * dt_h
     sigma = mx.concatenate([((1 - trap_h) * dt_h)[..., 1:], mx.zeros((Bsz, H, 1), F32)], axis=-1)
     scale = gamma + sigma
-    qk_diag = gamma * mx.sum(q * k, axis=-1).transpose(0, 2, 1)       # γ_t q_t·k_t (rotation-invariant)
+    heads_first = lambda t: t.transpose(0, 3, 1, 2, 4)                # (B, L, R, H, ·) -> (B, H, L, R, ·)  # noqa: E731
+    x_r = heads_first(up(x, xp, 2))                                     # (B, H, L, R, P)
+    # Same-token term: the R x R operator D·I + γ_t q_t k_tᵀ applied to x_t (q·k is rotation-invariant).
+    # Written so that R = 1 is the scalar (D + γ_t q_t·k_t) x_t, the same operations as before MIMO.
+    qh_u, kh_u = heads_first(q), heads_first(k)                        # (B, H, L, R, N)
+    qk_same = mx.sum(qh_u[..., :, None, :] * kh_u[..., None, :, :], axis=-1)   # (B, H, L, R, R)
+    same_op = w("D")[None, :, None, None, None] * mx.eye(R) + gamma[..., None, None] * qk_same
+    y_same = same_op @ x_r                                              # (B, H, L, R, P)
 
-    # Kernel operands (Q_store, K_store); bf16 under prec.prefill_kernel
-    rk = prec.prefill_kernel
-    qh = _bf16(q_rot.transpose(0, 2, 1, 3), rk)                         # (B, H, L, N)
-    kh = _bf16(k_rot.transpose(0, 2, 1, 3) * scale[..., None], rk)      # scaled, then stored
-    xh = x.transpose(0, 2, 1, 3)                                        # (B, H, L, P)
+    # Kernel operands (Q_store, K_store), rank folded into time: (B, H, L·R, ·). bf16 under
+    # prec.prefill_kernel (SISO only: those are the Triton kernel's bf16 operands).
+    rk = prec.prefill_kernel and not cfg.is_mimo
+    fold = lambda t: t.reshape(Bsz, H, -1, t.shape[-1])                # noqa: E731
+    qh = _bf16(fold(heads_first(q_rot)), rk)                           # (B, H, L·R, N)
+    kh = _bf16(fold(heads_first(k_rot) * scale[..., None, None]), rk)  # scaled, then stored
+    xh = fold(x_r)                                                      # (B, H, L·R, P)
 
     sigma_init = ((1 - trap_h) * dt_h)[..., 0]                          # (B, H)
+    v_prev = up(st.v.astype(F32), xp, 1).transpose(0, 2, 1, 3)          # (B, H, R, P)
     S = st.ssm.astype(F32) + sigma_init[..., None, None] * (
-        st.v.astype(F32)[..., :, None] * st.k[:, 0].astype(F32)[..., None, :])
+        v_prev.swapaxes(-1, -2) @ st.k.astype(F32).transpose(0, 2, 1, 3))
 
     ys = []
     for c0 in range(0, L, chunk_size):
-        sl = slice(c0, min(c0 + chunk_size, L))
+        Lc = min(chunk_size, L - c0)
+        sl = slice(c0 * R, (c0 + Lc) * R)
         qc, kc, xc = qh[:, :, sl], kh[:, :, sl], xh[:, :, sl]
-        cs = mx.cumsum(a[:, :, sl], axis=-1)                           # (B, H, Lc)
-        Lc = cs.shape[-1]
-        yc = mx.exp(cs)[..., None] * (qc @ _bf16(S, rk).swapaxes(-1, -2))          # carried state
-        strict = mx.tril(mx.ones((Lc, Lc), dtype=mx.bool_), k=-1)
-        decay = mx.exp(mx.minimum(cs[..., :, None] - cs[..., None, :], 0.0))
+        cs = mx.cumsum(a[:, :, c0:c0 + Lc], axis=-1)                   # (B, H, Lc)
+        csr = mx.repeat(cs, R, axis=-1)                                 # (B, H, Lc·R), row t·R + r
+        yc = mx.exp(csr)[..., None] * (qc @ _bf16(S, rk).swapaxes(-1, -2))          # carried state
+        t_of = mx.arange(Lc * R) // R
+        strict = t_of[:, None] > t_of[None, :]                          # strictly earlier token
+        decay = mx.exp(mx.minimum(csr[..., :, None] - csr[..., None, :], 0.0))
         scores = mx.where(strict, (qc @ kc.swapaxes(-1, -2)) * decay, 0.0)
         yc = yc + _bf16(scores, rk) @ xc                                            # strictly causal
-        yc = yc + (w("D")[None, :, None] + qk_diag[:, :, sl])[..., None] * xc      # diagonal + D skip
         ys.append(yc)
-        v_dec = _bf16(xc * mx.exp(cs[..., -1:] - cs)[..., None], rk)               # decayed to chunk end
+        v_dec = _bf16(xc * mx.exp(csr[..., -1:] - csr)[..., None], rk)             # decayed to chunk end
         S = mx.exp(cs[..., -1])[..., None, None] * S + v_dec.swapaxes(-1, -2) @ kc
 
-    # §6-§7
-    y = mx.concatenate(ys, axis=2).transpose(0, 2, 1, 3)               # (B, L, H, P)
-    y = _bf16(y * silu(z), prec.act).reshape(Bsz, L, H * P)
+    # §6-§7: per-rank output, gate with z_r = z * mimo_z[r], down-project over ranks
+    y_r = mx.concatenate(ys, axis=2).reshape(Bsz, H, L, R, P) + y_same
+    y_r = y_r.transpose(0, 2, 3, 1, 4) * silu(up(z, zp, 2))            # (B, L, R, H, P)
+    y = y_r[:, :, 0] if op is None else mx.sum(y_r * op, axis=2)       # (B, L, H, P)
+    y = _bf16(y, prec.act).reshape(Bsz, L, H * P)
     _rec(record, f"{prefix}.out_proj.in0", y)
     out = _lin(y, w("out_proj.weight"), prec)
     _rec(record, f"{prefix}.out_proj.out0", out)
 
     # σ_{L-1} = 0, so S'_{L-1} = S_{L-1}. Raw state; the caller writes it (finish_prefill).
-    new = LayerState(angle=final_angle, ssm=S, k=k_rot[:, -1][:, None], v=x[:, -1])
+    new = LayerState(angle=final_angle, ssm=S, k=k_rot[:, -1], v=x[:, -1])
     return out, new
 
 
 def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | None = None,
                     prec: Precision = FP32, quant: QuantConfig | None = None,
-                    record: dict | None = None, logits: bool | str = True, chunk_size: int = 64):
+                    record: dict | None = None, logits: bool | str = True, chunk_size: int | None = None):
     """Prefill with the chunked scan, layer by layer over the whole sequence. input_ids: (B, L).
 
     Returns (final_hidden (B, L, D), logits (B, L, V) | (B, 1, V) for "last" | None, cache).
-    Same contract as forward_loop.
+    Same contract as forward_loop. chunk_size None = cfg.chunk_size (64 SISO, 16 MIMO, as CUDA).
     """
     Bsz, L = input_ids.shape
     cache = init_cache(cfg, Bsz) if cache is None else cache
