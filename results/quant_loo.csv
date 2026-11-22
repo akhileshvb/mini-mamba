@@ -1,0 +1,21 @@
+granularity,config,slice_at_8b,mean_dnll,mean_kl
+"static per-(layer,slice)",all 4b,,2.7560428271734008,2.638658022607026
+"static per-(layer,slice)",all 8b,,0.0038022294590368817,0.003144872654978106
+"static per-(layer,slice)",all 4b except z at 8b,z,2.287814001414339,2.184024792980983
+"static per-(layer,slice)",all 4b except x at 8b,x,1.97845388562591,1.9397531322042532
+"static per-(layer,slice)",all 4b except B at 8b,B,2.2530746336967225,2.133489014488789
+"static per-(layer,slice)",all 4b except C at 8b,C,1.9839451306424731,1.8578549085858898
+"static per-(layer,slice)",all 4b except dd_dt at 8b,dd_dt,2.637377709623367,2.5372489756667567
+"static per-(layer,slice)",all 4b except dd_A at 8b,dd_A,2.7682087020899253,2.662039837845435
+"static per-(layer,slice)",all 4b except trap at 8b,trap,2.67739887289728,2.559741187100211
+"static per-(layer,slice)",all 4b except angles at 8b,angles,2.482744906171117,2.3622154550896326
+per-token,all 4b,,0.22807980888218993,0.21378993320377354
+per-token,all 8b,,0.0002737984799490117,0.0004908760392958334
+per-token,all 4b except z at 8b,z,0.13687302600081694,0.13405244063542698
+per-token,all 4b except x at 8b,x,0.15690992797665324,0.14309170997174336
+per-token,all 4b except B at 8b,B,0.21808686162944937,0.19692897747124513
+per-token,all 4b except C at 8b,C,0.18152184036845712,0.1650139132738526
+per-token,all 4b except dd_dt at 8b,dd_dt,0.2198682910780198,0.21143766452044632
+per-token,all 4b except dd_A at 8b,dd_A,0.221272121575545,0.21320400944355927
+per-token,all 4b except trap at 8b,trap,0.23275005229681142,0.20957430220304607
+per-token,all 4b except angles at 8b,angles,0.21295860035594924,0.19170740955972673

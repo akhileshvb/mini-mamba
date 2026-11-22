@@ -1,0 +1,150 @@
+{
+  "meta": {
+    "model": "siso-187m",
+    "precision": "fp32_wrap",
+    "eval": "4 x 2079 positions",
+    "quantized": "in_proj output activation slices only (RTN, symmetric); weights unquantized"
+  },
+  "rows": [
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 4b",
+      "slice_at_8b": "",
+      "mean_dnll": 2.7560428271734008,
+      "mean_kl": 2.638658022607026
+    },
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 8b",
+      "slice_at_8b": "",
+      "mean_dnll": 0.0038022294590368817,
+      "mean_kl": 0.003144872654978106
+    },
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 4b except z at 8b",
+      "slice_at_8b": "z",
+      "mean_dnll": 2.287814001414339,
+      "mean_kl": 2.184024792980983
+    },
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 4b except x at 8b",
+      "slice_at_8b": "x",
+      "mean_dnll": 1.97845388562591,
+      "mean_kl": 1.9397531322042532
+    },
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 4b except B at 8b",
+      "slice_at_8b": "B",
+      "mean_dnll": 2.2530746336967225,
+      "mean_kl": 2.133489014488789
+    },
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 4b except C at 8b",
+      "slice_at_8b": "C",
+      "mean_dnll": 1.9839451306424731,
+      "mean_kl": 1.8578549085858898
+    },
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 4b except dd_dt at 8b",
+      "slice_at_8b": "dd_dt",
+      "mean_dnll": 2.637377709623367,
+      "mean_kl": 2.5372489756667567
+    },
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 4b except dd_A at 8b",
+      "slice_at_8b": "dd_A",
+      "mean_dnll": 2.7682087020899253,
+      "mean_kl": 2.662039837845435
+    },
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 4b except trap at 8b",
+      "slice_at_8b": "trap",
+      "mean_dnll": 2.67739887289728,
+      "mean_kl": 2.559741187100211
+    },
+    {
+      "granularity": "static per-(layer,slice)",
+      "config": "all 4b except angles at 8b",
+      "slice_at_8b": "angles",
+      "mean_dnll": 2.482744906171117,
+      "mean_kl": 2.3622154550896326
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 4b",
+      "slice_at_8b": "",
+      "mean_dnll": 0.22807980888218993,
+      "mean_kl": 0.21378993320377354
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 8b",
+      "slice_at_8b": "",
+      "mean_dnll": 0.0002737984799490117,
+      "mean_kl": 0.0004908760392958334
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 4b except z at 8b",
+      "slice_at_8b": "z",
+      "mean_dnll": 0.13687302600081694,
+      "mean_kl": 0.13405244063542698
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 4b except x at 8b",
+      "slice_at_8b": "x",
+      "mean_dnll": 0.15690992797665324,
+      "mean_kl": 0.14309170997174336
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 4b except B at 8b",
+      "slice_at_8b": "B",
+      "mean_dnll": 0.21808686162944937,
+      "mean_kl": 0.19692897747124513
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 4b except C at 8b",
+      "slice_at_8b": "C",
+      "mean_dnll": 0.18152184036845712,
+      "mean_kl": 0.1650139132738526
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 4b except dd_dt at 8b",
+      "slice_at_8b": "dd_dt",
+      "mean_dnll": 0.2198682910780198,
+      "mean_kl": 0.21143766452044632
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 4b except dd_A at 8b",
+      "slice_at_8b": "dd_A",
+      "mean_dnll": 0.221272121575545,
+      "mean_kl": 0.21320400944355927
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 4b except trap at 8b",
+      "slice_at_8b": "trap",
+      "mean_dnll": 0.23275005229681142,
+      "mean_kl": 0.20957430220304607
+    },
+    {
+      "granularity": "per-token",
+      "config": "all 4b except angles at 8b",
+      "slice_at_8b": "angles",
+      "mean_dnll": 0.21295860035594924,
+      "mean_kl": 0.19170740955972673
+    }
+  ]
+}
