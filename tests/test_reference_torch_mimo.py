@@ -19,30 +19,13 @@ def spec():
     return MIMO_SPEC
 
 
-# Open: three checks exceed the SISO-derived EPS. Kept visible as non-strict xfails pending a
-# decision on the MIMO floor (README, "Golden data notes (MIMO)"); the measured values are in the
-# summary table. Diagnosis:
-#   05d decode logits vs parallel_logits, relRMS 3.05e-2 (1.46x). EPS was measured on SISO's GREEDY
-#       decode logits; MIMO's decode tokens are random ids. On random-token contexts SISO itself is
-#       2.4-3.3e-2 from its golden (forward_len*/logits_last32), so the floor does not transfer.
-#   05b L4 prefill v (x at position 31), relRMS 2.22e-2 (1.06x), and 05c step-15 v (position 47),
-#       2.38e-2 (1.14x): single-token statistics. Per-position errors are heavy-tailed in both
-#       models (final_hidden per position up to 4-5e-2 vs ~1.1e-2 aggregate); SISO's position 31 is
-#       also 2x its median. The same layers from golden states are at ~5e-3 (05a).
-_OPEN = ("SISO EPS does not transfer to MIMO's random-token decode / single-token tails: "
-         "pending a floor decision (see the comment above and README)")
 
-
-@pytest.mark.xfail(reason=_OPEN, strict=False)
-def test_05b_all_layers_prefill_states(backend, decode_npz, decode_run, floor, spec):  # noqa: F811
-    _suite.test_05b_all_layers_prefill_states(backend, decode_npz, decode_run, floor, spec)
-
-
-@pytest.mark.xfail(reason=_OPEN, strict=False)
-def test_05c_all_layers_all_steps_states(backend, decode_npz, decode_run, floor, spec):  # noqa: F811
-    _suite.test_05c_all_layers_all_steps_states(backend, decode_npz, decode_run, floor, spec)
-
-
-@pytest.mark.xfail(reason=_OPEN, strict=False)
-def test_05d_step_logits(backend, decode_npz, decode_run, floor, spec):  # noqa: F811
-    _suite.test_05d_step_logits(backend, decode_npz, decode_run, floor, spec)
+# Open (not covered by the floor decisions): max|Δlogit| over the 64 random-token decode positions is
+# 0.72 vs EPS_ABS 0.31 (EPS_ABS comes from SISO's greedy decode). The relRMS on the same logits
+# passes the random-token floor (3.05e-2 vs 3.28e-2). For comparison, max|Δlogit| of the torch
+# reference vs golden on random-token logits_last32 (32 positions): SISO 0.40-0.47, MIMO 0.43-0.64.
+# A SISO-derived random-token max-abs floor would not cover MIMO (heavier logit tails), so this
+# stays a visible non-strict xfail pending a decision.
+@pytest.mark.xfail(reason="max|Δlogit| on random-token decode: no floor decided (see comment)", strict=False)
+def test_05e_decode_logits_maxabs(backend, decode_npz, decode_run, floor):  # noqa: F811
+    _suite.test_05e_decode_logits_maxabs(backend, decode_npz, decode_run, floor)

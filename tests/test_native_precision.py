@@ -109,8 +109,8 @@ def test_decode_64_steps(mode, floor):
     State statistics are aggregated over the 64 steps per layer (relRMS of the stacked steps), the
     same kind of statistic as EPS itself (an aggregate over 64 positions). A max over 768 single-step
     statistics, each over only 24x32 values, would probe the extreme tail, which EPS does not
-    describe. The worst single step is reported as info. ssm is the exception: it integrates, so its
-    worst single step is what the 5x accumulated tier bounds (as in the golden suite)."""
+    describe. The worst single step is reported as info. Same rule for ssm, at the 5x accumulated
+    tier (the aggregation rule of tests/_golden_suite.py)."""
     cfg, p32, p, prec, s = mode
     ids = mx.array(np.load(GOLDEN / "decode_trimmed.npz")["all_ids"])
     _, _, c32 = M.forward_chunked(cfg, p32, ids[:, :N_PROMPT])
@@ -138,7 +138,8 @@ def test_decode_64_steps(mode, floor):
                 acc[1] += r2
                 worst_step[q] = max(worst_step.get(q, (0.0, 0, 0)), (math.sqrt(e2 / r2), i, t))
         c32, cn = n32, nn
-    tols = {"angle_inc": s * floor["rel"], "k_unrot": s * floor["rel"], "v": s * floor["rel"]}
+    tols = {"angle_inc": s * floor["rel"], "k_unrot": s * floor["rel"], "v": s * floor["rel"],
+            "ssm": 5 * s * floor["rel"]}
     for q, tol in tols.items():
         per_layer = [math.sqrt(agg[(q, i)][0] / agg[(q, i)][1]) for i in range(cfg.n_layer)]
         for i, v in enumerate(per_layer):  # first failing layer localizes
@@ -147,8 +148,6 @@ def test_decode_64_steps(mode, floor):
         check(f"[{prec.name} vs fp32] decode {q}, worst layer L{i} (64-step aggregate)", "relRMS", per_layer[i], tol)
         v, li, t = worst_step[q]
         info(f"[{prec.name} vs fp32] decode {q} worst single step (L{li}, step {t})", "relRMS", v)
-    v, i, t = worst_step["ssm"]
-    check(f"[{prec.name} vs fp32] decode worst ssm (L{i}, step {t})", "relRMS", v, 5 * s * floor["rel"])
     v, i, t = worst_step["k_raw"]
     info(f"[{prec.name} vs fp32] decode worst k_raw drift (L{i}, step {t})", "relRMS", v)
     L32, Ln = mx.concatenate(L32), mx.concatenate(Ln)

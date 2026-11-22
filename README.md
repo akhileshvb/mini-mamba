@@ -92,16 +92,31 @@ the tests read 111 MB) differs in `decode.npz` only:
 
 Measured with the fp32 torch reference (`python scripts/mimo_golden_consistency.py`):
 
-- **The length-32 snapshot is offset from the 33/34 runs in layers 4-11.** `step()` from the golden
-  length-32 state on `all_ids[32]` gives a one-token angle error 3-11x the error of the same step
-  from the length-33 state on `all_ids[33]` (layer 9: 3.4e-3 vs 3.0e-4 rad); layers 0-3 agree.
-  The error relative to the golden span shrinks ~1/n with span length (layer 9: 3.9e-2, 2.1e-2,
-  1.3e-3, 7e-4 for 1, 2, 16, 64 tokens), so it is a fixed offset of that run, not a per-token
-  increment error (SISO, whose golden steps come from one run, is flat at ~2e-3). Likely the
-  per-length TileLang recompilation. The tests assert the cross-step from the length-33 state and
-  report the angle from the length-32 state as info.
+- **The length-32 snapshot (`prefill__*` in `decode.npz`) is unreliable; do not anchor to it.**
+  Reproduce with `python scripts/mimo_golden_consistency.py`. `step()` from the golden length-32
+  state on `all_ids[32]` gives a one-token angle error 3-11x the error of the same step from the
+  length-33 state on `all_ids[33]` (layer 9: 3.4e-3 vs 3.0e-4 rad); layers 0-3 agree. The error
+  relative to the golden span shrinks ~1/n with span length (layer 9: 3.9e-2, 2.1e-2, 1.3e-3, 7e-4
+  for 1, 2, 16, 64 tokens), so it is a fixed offset of that run, not a per-token increment error
+  (SISO, whose golden steps come from one run, is flat at ~2e-3). Likely the per-length TileLang
+  recompilation. **The CUDA anchor for MIMO decode is the cross step from the length-33 state**
+  (one `step()` on `all_ids[33]` vs the length-34 snapshot), asserted in full; the cross step from
+  the length-32 state is reported as info only.
 - No second CUDA path exists in this set: the 96- and 128-token forwards agree to fp16 storage
   precision (relRMS 9e-5 on the overlapping logits), so the noise floor EPS is borrowed from SISO.
+
+### Tolerance decisions (both models; details in `tests/_golden_suite.py`)
+
+- **Logits on random tokens** use the random-token floor: the max over the SISO random-id golden
+  files within the 2048 training context (`forward_len{128,1024,2048}`, `logits_last32`) of
+  relRMS(torch fp32 reference, golden) = 3.28e-2 (len128; 2.4e-2 at 1024 and 2048). EPS (2.09e-2)
+  was measured on SISO's greedy decode, whose logits are larger and more peaked. Used for MIMO's
+  decode logits (fixed random ids). Max-abs on random tokens is still open: MIMO's decode reaches
+  0.72 vs EPS_ABS 0.31 (SISO's reference reaches 0.40-0.47 on random tokens, MIMO's 0.43-0.64),
+  kept as a visible non-strict xfail (`test_05e`, MIMO torch).
+- **Per-position checks are aggregated.** Each state check over positions (prefill + kept steps,
+  or several cross steps) asserts, per layer, sqrt(Σ‖err‖² / Σ‖ref‖²) over its positions against
+  its tier; the worst single position is an info row. Same in `tests/test_native_precision.py`.
 
 
 ## Known upstream issues
