@@ -33,19 +33,16 @@ import torch.nn.functional as F
 
 from mamba3 import model as M
 from mamba3 import reference_torch as R
-from tests._checks import check, info, max_abs, rel_rms
+from tests._checks import angle_rms, check, info, max_abs, rel_rms
 from tests import _golden_suite as _suite
 from tests._golden_suite import *  # noqa: F401,F403  (A: golden fixtures + tests)
-from tests._golden_suite import GOLDEN, HAVE_GOLDEN, N_PROMPT, N_STEPS, STATE_FIELDS, state_errors
+from tests._golden_suite import N_PROMPT, N_STEPS, SISO_SPEC, STATE_FIELDS, state_errors
 from tests.test_reference_torch import TorchBackend
 
 ROOT = Path(__file__).resolve().parent.parent
-MLX_WEIGHTS = ROOT / "weights" / "siso-187m-mlx"
-TORCH_WEIGHTS = ROOT / "weights" / "siso-187m"
 
 pytestmark = pytest.mark.skipif(
-    not (MLX_WEIGHTS / "model.safetensors").exists() or not (TORCH_WEIGHTS / "pytorch_model.bin").exists()
-    or not HAVE_GOLDEN,
+    not (SISO_SPEC.available(mlx=True) and SISO_SPEC.available()),
     reason="needs weights/siso-187m{,-mlx} (python -m mamba3.convert) and tests/golden",
 )
 
@@ -77,18 +74,18 @@ def state_to_mx(st: R.LayerState) -> M.LayerState:
 # --------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
-def mlx_model():
-    return M.load_model(MLX_WEIGHTS)
+def mlx_model(spec):
+    return M.load_model(spec.mlx_weights)
 
 
 @pytest.fixture(scope="module")
-def torch32():
-    return R.load_model(TORCH_WEIGHTS, torch.float32)
+def torch32(spec):
+    return R.load_model(spec.torch_weights, torch.float32)
 
 
 @pytest.fixture(scope="module")
-def torch64():
-    return R.load_model(TORCH_WEIGHTS, torch.float64)
+def torch64(spec):
+    return R.load_model(spec.torch_weights, torch.float64)
 
 
 def parity(name: str, ours, t32, t64, metric: str = "relRMS") -> None:
@@ -112,7 +109,7 @@ class MLXBackend:
 
     def __init__(self, cfg, p, prec: M.Precision):
         self.cfg, self.p, self.prec = cfg, p, prec
-        self.name = f"mlx-{prec.name}"
+        self.name = f"mlx-{prec.name}" + (f"-mimo{cfg.mimo_rank}" if cfg.is_mimo else "")
 
     def text_forward(self, ids):
         rec = {}
@@ -156,8 +153,8 @@ _BF16_AT_FLOOR = ("bf16 emulation is a third CUDA-like path: expected ~1x EPS, n
 
 
 @pytest.mark.xfail(reason=_BF16_AT_FLOOR, strict=False)
-def test_05d_step_logits(backend, decode_npz, decode_run, floor):  # noqa: F811
-    _suite.test_05d_step_logits(backend, decode_npz, decode_run, floor)
+def test_05d_step_logits(backend, decode_npz, decode_run, floor, spec):  # noqa: F811
+    _suite.test_05d_step_logits(backend, decode_npz, decode_run, floor, spec)
 
 
 @pytest.mark.xfail(reason=_BF16_AT_FLOOR, strict=False)
@@ -170,8 +167,8 @@ def test_07_lm_head(backend, text, floor):  # noqa: F811
 # ======================================================================================
 
 @pytest.fixture(scope="module")
-def torch_text_records(torch32, torch64):
-    z = np.load(GOLDEN / "layers_text.npz")
+def torch_text_records(torch32, torch64, spec):
+    z = np.load(spec.dir / "layers_text.npz")
     ids = torch.from_numpy(z["input_ids"])
     out = {}
     for tag, (cfg, p) in (("32", torch32), ("64", torch64)):
@@ -205,14 +202,16 @@ def test_B01_per_op_linear_and_norms(mlx_model, torch32, torch64, torch_text_rec
 
 
 @pytest.mark.parametrize("angle_scale", [1.0, 250.0])
-def test_B02_per_op_rotate(angle_scale):
-    """Rotation, including the large unwrapped angles decode reaches (~±220 rad by step 63)."""
+def test_B02_per_op_rotate(mlx_model, angle_scale):
+    """Rotation (the model's convention: pairwise SISO, halves MIMO), including the large
+    unwrapped angles decode reaches (~±220 rad by step 63)."""
+    cfg, _ = mlx_model
     g = torch.Generator().manual_seed(0)
-    t = torch.randn(4, 1, 24, 128, generator=g)
+    t = torch.randn(4, cfg.mimo_rank, 24, 128, generator=g)
     ang = (torch.rand(4, 1, 24, 32, generator=g) * 2 - 1) * angle_scale
-    parity(f"op rotate_pairwise |angle|<={angle_scale:g}",
-           M.rotate_pairwise(mx.array(t.numpy()), mx.array(ang.numpy())),
-           R.rotate_pairwise(t, ang), R.rotate_pairwise(t.double(), ang.double()))
+    parity(f"op rotate({'pairwise' if cfg.rotate_pairwise else 'halves'}) |angle|<={angle_scale:g}",
+           M.rotate(cfg, mx.array(t.numpy()), mx.array(ang.numpy())),
+           R.rotate(cfg, t, ang), R.rotate(cfg, t.double(), ang.double()))
 
 
 def test_B03_per_op_mixer_and_model_step(mlx_model, torch32, torch64, decode_npz):
@@ -324,9 +323,9 @@ def _nll_from_hidden(final_hidden, W, ids, chunk=256):
 
 
 @pytest.mark.parametrize("L", [128, 1024])
-def test_B07_forward_len(mlx_model, torch32, torch64, L):
+def test_B07_forward_len(mlx_model, torch32, torch64, spec, L):
     cfg, p = mlx_model
-    ids = np.load(GOLDEN / f"forward_len{L}.npz")["input_ids"]
+    ids = np.load(spec.dir / f"forward_len{L}.npz")["input_ids"]
     tid = torch.from_numpy(ids)
     f32, _, _ = R.forward(cfg, torch32[1], tid, logits=False)
     f64, _, _ = R.forward(cfg, torch64[1], tid, logits=False)
@@ -344,8 +343,8 @@ def test_B07_forward_len(mlx_model, torch32, torch64, L):
 # ======================================================================================
 
 @pytest.fixture(scope="module")
-def torch_len128_states(torch32, torch64):
-    ids = torch.from_numpy(np.load(GOLDEN / "forward_len128.npz")["input_ids"])
+def torch_len128_states(torch32, torch64, spec):
+    ids = torch.from_numpy(np.load(spec.dir / "forward_len128.npz")["input_ids"])
     out = {}
     for tag, (c, tp) in (("32", torch32), ("64", torch64)):
         fh, _, st = R.forward(c, tp, ids, logits=False)
@@ -464,17 +463,19 @@ def test_D03_state_write_hook_applies_to_cache(mlx_model):
 # ======================================================================================
 
 @pytest.fixture(scope="module")
-def torch_backend():
-    return TorchBackend()
+def torch_backend(spec):
+    return TorchBackend(spec.torch_weights)
 
 
-def test_E01_bf16_beats_fp32_where_inputs_are_bit_identical(mlx_model, torch_backend, decode_npz):
+def test_E01_bf16_beats_fp32_where_inputs_are_bit_identical(mlx_model, torch_backend, decode_npz, spec):
     """Emulated rounding reproduces CUDA when the values being rounded are bit-identical to CUDA's:
     single ops on golden inputs, and layer 0 of a decode step from golden states (layer 0's input
-    is embedding -> norm, exact in bf16). Here CUDA_BF16 must beat fp32."""
+    is embedding -> norm, exact in bf16). Here CUDA_BF16 must beat fp32. The decode-step part needs
+    golden states from the CUDA step kernel (SISO); MIMO's come from the TileLang prefill kernel,
+    whose internal roundings are not emulated."""
     cfg, p = mlx_model
     ours = MLXBackend(cfg, p, M.CUDA_BF16)
-    z = np.load(GOLDEN / "layers_text.npz")
+    z = np.load(spec.dir / "layers_text.npz")
     tok = decode_npz["all_ids"][:, N_PROMPT]
     from tests._golden_suite import golden_states, key
     gs = golden_states(decode_npz, "prefill", cfg)
@@ -491,11 +492,16 @@ def test_E01_bf16_beats_fp32_where_inputs_are_bit_identical(mlx_model, torch_bac
         check(f"[bf16 vs fp32 error] {name}: bf16 {e_o:.1e} / fp32 {e_r:.1e}", "ratio", e_o / e_r, 1.0)
     for f in STATE_FIELDS:
         gold = decode_npz[f"step000__L0_{f}"]
-        e_o, e_r = rel_rms(getattr(st_ours[0], f), gold), rel_rms(getattr(st_ref[0], f), gold)
-        check(f"[bf16 vs fp32 error] L0 step000 {f}: bf16 {e_o:.1e} / fp32 {e_r:.1e}", "ratio", e_o / e_r, 1.0)
+        err = angle_rms if f == "angle" else rel_rms   # circular: MIMO's golden angles are wrapped
+        e_o, e_r = err(getattr(st_ours[0], f), gold), err(getattr(st_ref[0], f), gold)
+        name = f"[bf16 vs fp32 error] L0 step000 {f}: bf16 {e_o:.1e} / fp32 {e_r:.1e}"
+        if spec.decode_mode == "step":
+            check(name, "ratio", e_o / e_r, 1.0)
+        else:
+            info(name + " (vs CUDA prefill: not asserted)", "ratio", e_o / e_r)
 
 
-def test_E02_bf16_vs_fp32_end_to_end_reported(mlx_model, torch_backend, decode_npz):
+def test_E02_bf16_vs_fp32_end_to_end_reported(mlx_model, torch_backend, decode_npz, spec):
     """End to end, emulated rounding cannot beat fp32. Within about one layer, CUDA's values differ
     from ours by more than half a bf16 ulp (hardware tanh/exp approximations, internal bf16
     operands). From then on each emulated rounding is an independent noise draw, so a bf16 path
@@ -503,9 +509,10 @@ def test_E02_bf16_vs_fp32_end_to_end_reported(mlx_model, torch_backend, decode_n
     (0.021 ~ sqrt(2) x 0.015). Reported, not asserted."""
     cfg, p = mlx_model
     ours, ref = MLXBackend(cfg, p, M.CUDA_BF16), torch_backend
-    z = np.load(GOLDEN / "layers_text.npz")
-    f = np.load(GOLDEN / "forward_len128.npz")
+    z = np.load(spec.dir / "layers_text.npz")
+    f = np.load(spec.dir / "forward_len128.npz")
     ids = decode_npz["all_ids"]
+    dec_gold = decode_npz["step_logits" if spec.decode_mode == "step" else "parallel_logits"].astype(np.float32)
 
     def metrics(b):
         _, fh, lg = b.text_forward(z["input_ids"])
@@ -516,11 +523,11 @@ def test_E02_bf16_vs_fp32_end_to_end_reported(mlx_model, torch_backend, decode_n
             logits.append(l[0])
         fh128, _ = b.forward(f["input_ids"])
         _, pstates = b.prefill(ids[:, :N_PROMPT])
-        pe = [state_errors(pstates[i], None, decode_npz, "prefill", None, i) for i in range(cfg.n_layer)]
+        pe = [state_errors(cfg, pstates[i], None, decode_npz, "prefill", None, i) for i in range(cfg.n_layer)]
         return {
             "text logits relRMS": rel_rms(lg, z["logits"]),
             "text final_hidden relRMS": rel_rms(fh, z["lm_head__in0"]),
-            "decode logits relRMS": rel_rms(torch.stack(logits), decode_npz["step_logits"].astype(np.float32)),
+            "decode logits relRMS": rel_rms(torch.stack(logits), dec_gold),
             "len128 final_hidden relRMS": rel_rms(fh128, f["final_hidden"]),
             "prefill worst angle rms rad": max(e["angle_raw"] for e in pe),
             "prefill worst ssm relRMS": max(e["ssm"] for e in pe),

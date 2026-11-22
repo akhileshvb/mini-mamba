@@ -4,6 +4,8 @@ A test module binds this suite to an implementation by defining a module-scoped 
 fixture returning an object with the interface below, then `from tests._golden_suite import *`.
   - tests/test_reference_torch.py: the fp32 torch reference
   - tests/test_mlx.py:             the MLX model under Precision CUDA_BF16
+The `spec` fixture picks the checkpoint and golden set (default SISO_SPEC). The *_mimo.py modules
+re-bind the same tests with spec = MIMO_SPEC.
 
 Checks run in pipeline order, so the first failure localizes the bug:
   embedding -> layer-0 in_proj -> B/C norm -> layer-0 decode step 0 -> all layers, all
@@ -48,6 +50,31 @@ each other. That gives four tiers:
                Raw angle and raw k drift are reported as info rows. The per-step logits
                (end-to-end tier) are the real gate.
 
+MIMO (MIMO_SPEC): what differs, and why
+----------------------------------------
+The MIMO golden set (tests/golden/mimo-187m) has decode_mode="prefill_snapshots": there is no CUDA
+step kernel run (see README, known upstream issues). The "step" states are separate CUDA prefills
+of lengths 33, 34, 48, 96, and step_logits == parallel_logits by construction. Consequences:
+  * Floor. With one CUDA path there is no step-vs-parallel pair, so EPS is the SISO one. Why no
+    adjustment for R = 4: the floor is set by bf16 rounding of activations, and the backbone
+    (Linears, norms, MLP, residual) rounds at the same places; inside the mixer, the R per-rank
+    terms are rounded independently and summed, which does not grow the relative error of the sum.
+    Check: torch fp32 vs MIMO golden logits is 0.0094 (text) / 0.0098 (one decode step) vs 0.0153
+    for SISO decode, so the SISO EPS is not tight for MIMO.
+  * Greedy check (05d) does not apply: the decode tokens are a fixed sequence.
+  * Raw prefill angle / ssm. MIMO's layer 11 rotates ~2.4 rad per token (rms), so after 32 tokens
+    the unwrapped angle is ~77 rad and a 0.4% relative (bf16-level) integration error is 0.34 rad;
+    ssm, stored in the rotated frame, inherits it (17% raw). The fixed 5x EPS rad tier assumes
+    SISO-sized angles. What a frame drift cannot change is ssm de-rotated by its own angle
+    (only relative angles θ_s - θ_t remain; see eval/angle_drift.py `offset`): that is asserted at
+    5x EPS for both models ("ssm_unrot"); raw angle / ssm are info rows for MIMO.
+  * The length-32 golden snapshot is inconsistent with the 33/34 ones in layers 4-11 (measured,
+    see README "Golden data notes"): stepping our step() from it gives a 1-token angle error 3-11x
+    the 33->34 error, and the difference does not grow with span length (a fixed offset of the
+    run, not our increment). So the angle increment is asserted on 33->34 only, and the
+    golden-state cross-step (05a) is asserted in full from the length-33 state; from the
+    length-32 state, the angle is reported as info.
+
 Backend interface (all tensors returned as torch tensors; states as reference_torch.LayerState):
   name: str; cfg: Config
   text_forward(ids) -> (record {name: tensor}, final_hidden, logits)     # golden-file names
@@ -58,6 +85,7 @@ Backend interface (all tensors returned as torch tensors; states as reference_to
   forward(ids) -> (final_hidden, logits)
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -76,6 +104,38 @@ STATE_FIELDS = ("angle", "ssm", "k", "v")
 N_PROMPT, N_STEPS = 32, 64
 
 
+@dataclass(frozen=True)
+class GoldenSpec:
+    """Which checkpoint and golden set a binding runs against, and what that golden set supports."""
+    model: str                      # "siso-187m" | "mimo-187m"
+    decode_mode: str                # "step" (CUDA step kernel) | "prefill_snapshots" (see docstring)
+    assert_raw_prefill_state: bool  # raw angle / ssm at the 5x tier (SISO); else info rows
+    angle_inc_steps: tuple          # steps where the angle increment vs golden is asserted
+    # one-step cross checks from golden states: (from tag, to tag, token index, assert angle?)
+    cross_steps: tuple
+
+    @property
+    def dir(self) -> Path:
+        return ROOT / "tests" / "golden" / self.model
+
+    @property
+    def torch_weights(self) -> Path:
+        return ROOT / "weights" / self.model
+
+    @property
+    def mlx_weights(self) -> Path:
+        return ROOT / "weights" / f"{self.model}-mlx"
+
+    def available(self, mlx: bool = False) -> bool:
+        w = (self.mlx_weights / "model.safetensors") if mlx else (self.torch_weights / "pytorch_model.bin")
+        return HAVE_GOLDEN and (self.dir / "decode_trimmed.npz").exists() and w.exists()
+
+
+SISO_SPEC = GoldenSpec("siso-187m", "step", True, (0, 1), (("prefill", "step000", N_PROMPT, True),))
+MIMO_SPEC = GoldenSpec("mimo-187m", "prefill_snapshots", False, (1,),
+                       (("prefill", "step000", N_PROMPT, False), ("step000", "step001", N_PROMPT + 1, True)))
+
+
 def key(name: str) -> str:
     return name.replace(".", "__")
 
@@ -85,20 +145,27 @@ def key(name: str) -> str:
 # --------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
-def decode_npz():
-    return np.load(GOLDEN / "decode_trimmed.npz")
+def spec():
+    return SISO_SPEC
 
 
 @pytest.fixture(scope="module")
-def floor(decode_npz):
-    sl = decode_npz["step_logits"].astype(np.float64)
-    pl = decode_npz["parallel_logits"].astype(np.float64)
+def decode_npz(spec):
+    return np.load(spec.dir / "decode_trimmed.npz")
+
+
+@pytest.fixture(scope="module")
+def floor():
+    """EPS from the SISO golden step-vs-parallel pair (the only two-path pair; see MIMO notes)."""
+    d = np.load(GOLDEN / "decode_trimmed.npz")
+    sl = d["step_logits"].astype(np.float64)
+    pl = d["parallel_logits"].astype(np.float64)
     return {"abs": max_abs(sl, pl), "rel": rel_rms(sl, pl)}
 
 
 @pytest.fixture(scope="module")
-def text(backend):
-    z = np.load(GOLDEN / "layers_text.npz")
+def text(backend, spec):
+    z = np.load(spec.dir / "layers_text.npz")
     rec, final_hidden, logits = backend.text_forward(z["input_ids"])
     return z, rec, final_hidden, logits
 
@@ -132,21 +199,29 @@ def check_state(name: str, ours: R.LayerState, npz, tag: str, layer: int, tol: f
             check(f"{name} {f}", "relRMS", rel_rms(getattr(ours, f), gold), tol)
 
 
-def unrotate_k(k, angle) -> torch.Tensor:
+def unrotate_k(cfg, k, angle) -> torch.Tensor:
     """Undo the data-dependent RoPE on k (B, R, H, N) using angle (B, H, S)."""
-    return R.rotate_pairwise(torch.as_tensor(k).double(), -torch.as_tensor(angle).double()[:, None])
+    return R.rotate(cfg, torch.as_tensor(k).double(), -torch.as_tensor(angle).double()[:, None])
 
 
-def state_errors(ours: R.LayerState, ours_prev_angle, npz, tag: str, prev_tag: str | None, layer: int) -> dict:
+def unrotate_ssm(cfg, ssm, angle) -> torch.Tensor:
+    """ssm (B, H, P, N) de-rotated along N by its own angle state (B, H, S). The state is
+    Σ_s decay·x_s⊗R(θ_s)k_s, so R(-θ_t)·state depends only on relative angles θ_s - θ_t:
+    unchanged by any drift common to all tokens' angles."""
+    return R.rotate(cfg, torch.as_tensor(ssm).double(), -torch.as_tensor(angle).double()[:, :, None])
+
+
+def state_errors(cfg, ours: R.LayerState, ours_prev_angle, npz, tag: str, prev_tag: str | None, layer: int) -> dict:
     """Errors for one layer's state, split into what this step computed vs what was integrated.
 
-    Returns relRMS / rms-rad values keyed by: angle_inc, k_unrot, v, ssm, angle_raw, k_raw.
+    Returns relRMS / rms-rad values keyed by: angle_inc, k_unrot, v, ssm, ssm_unrot, angle_raw, k_raw.
     """
     g = {f: npz[f"{tag}__L{layer}_{f}"] for f in STATE_FIELDS}
     out = {
-        "k_unrot": rel_rms(unrotate_k(ours.k, ours.angle), unrotate_k(g["k"], g["angle"])),
+        "k_unrot": rel_rms(unrotate_k(cfg, ours.k, ours.angle), unrotate_k(cfg, g["k"], g["angle"])),
         "v": rel_rms(ours.v, g["v"]),
         "ssm": rel_rms(ours.ssm, g["ssm"]),
+        "ssm_unrot": rel_rms(unrotate_ssm(cfg, ours.ssm, ours.angle), unrotate_ssm(cfg, g["ssm"], g["angle"])),
         "angle_raw": angle_rms(ours.angle, g["angle"]),
         "k_raw": rel_rms(ours.k, g["k"]),
     }
@@ -203,53 +278,77 @@ def test_03_layer0_bc_norm(backend, text, floor, which):
 # 4. Layer-0 decode states after step 0, starting from the golden prefill states
 # --------------------------------------------------------------------------------------
 
-def test_04_layer0_step0_from_golden_prefill(backend, decode_npz, floor):
+def _cross_step(backend, npz, spec, src, dst, tok, assert_angle, floor, layers):
+    """One step() from golden states `src` on all_ids[tok], compared with golden `dst`. For MIMO,
+    `dst` comes from the CUDA prefill kernel, so this is our step vs CUDA prefill (the only
+    CUDA-anchored check of MIMO decode)."""
+    _, states = backend.step(npz["all_ids"][:, tok], golden_states(npz, src, backend.cfg))
+    for i in layers:
+        name = f"[{backend.name}] L{i} {dst} (golden {src} in)"
+        for f in STATE_FIELDS:
+            gold = npz[f"{dst}__L{i}_{f}"]
+            if f == "angle":
+                val = angle_rms(states[i].angle, gold)
+                if assert_angle:
+                    check(f"{name} {f}", "rms rad", val, floor["rel"])
+                else:
+                    info(f"{name} {f} (golden len-32 offset, see docstring)", "rms rad", val)
+            else:
+                check(f"{name} {f}", "relRMS", rel_rms(getattr(states[i], f), gold), floor["rel"])
+
+
+def test_04_layer0_step0_from_golden_prefill(backend, decode_npz, floor, spec):
     """Isolates the step update: golden states in, one token, compare states out.
 
     Layer 0's input depends only on the token (embedding -> norm), so this does not depend
     on any other layer.
     """
-    _, states = backend.step(decode_npz["all_ids"][:, N_PROMPT], golden_states(decode_npz, "prefill", backend.cfg))
-    check_state(f"[{backend.name}] L0 step000 (golden prefill in)", states[0], decode_npz, "step000", 0, floor["rel"])
+    for src, dst, tok, assert_angle in spec.cross_steps:
+        _cross_step(backend, decode_npz, spec, src, dst, tok, assert_angle, floor, [0])
 
 
 # --------------------------------------------------------------------------------------
 # 5. All layers: prefill states, then all 64 free-running steps (states + logits)
 # --------------------------------------------------------------------------------------
 
-def test_05a_all_layers_step0_from_golden_prefill(backend, decode_npz, floor):
-    _, states = backend.step(decode_npz["all_ids"][:, N_PROMPT], golden_states(decode_npz, "prefill", backend.cfg))
-    for i in range(backend.cfg.n_layer):
-        check_state(f"[{backend.name}] L{i} step000 (golden prefill in)", states[i], decode_npz, "step000", i, floor["rel"])
+def test_05a_all_layers_step0_from_golden_prefill(backend, decode_npz, floor, spec):
+    for src, dst, tok, assert_angle in spec.cross_steps:
+        _cross_step(backend, decode_npz, spec, src, dst, tok, assert_angle, floor, range(backend.cfg.n_layer))
 
 
-def test_05b_all_layers_prefill_states(backend, decode_npz, decode_run, floor):
+def test_05b_all_layers_prefill_states(backend, decode_npz, decode_run, floor, spec):
     _, prefill_states, _, _ = decode_run
+    raw = check if spec.assert_raw_prefill_state else (lambda n, m, v, tol: info(n, m, v))
     for i in range(backend.cfg.n_layer):
         st, name = prefill_states[i], f"[{backend.name}] L{i} prefill (own)"
-        e = state_errors(st, None, decode_npz, "prefill", None, i)
+        e = state_errors(backend.cfg, st, None, decode_npz, "prefill", None, i)
         check(f"{name} k de-rotated", "relRMS", e["k_unrot"], floor["rel"])
         check(f"{name} v", "relRMS", e["v"], floor["rel"])
-        check(f"{name} angle", "rms rad", e["angle_raw"], 5 * floor["rel"])
-        check(f"{name} ssm", "relRMS", e["ssm"], 5 * floor["rel"])
+        check(f"{name} ssm de-rotated", "relRMS", e["ssm_unrot"], 5 * floor["rel"])
+        raw(f"{name} angle", "rms rad", e["angle_raw"], 5 * floor["rel"])
+        raw(f"{name} ssm", "relRMS", e["ssm"], 5 * floor["rel"])
         info(f"{name} k raw", "relRMS", e["k_raw"])
 
 
-def test_05c_all_layers_all_steps_states(backend, decode_npz, decode_run, floor):
+def test_05c_all_layers_all_steps_states(backend, decode_npz, decode_run, floor, spec):
     """Free-running from our own prefill, all 12 layers x 64 steps, compared at the steps kept in
     the trimmed golden file. The angle increment needs the previous step's golden state too, so it
     is checked only at steps 0 (vs prefill) and 1. Fails at the first (step, layer, quantity) over
     tolerance, then reports the worst case per quantity."""
     _, prefill_states, step_states, _ = decode_run
     kept = [int(s) for s in decode_npz["kept_steps"]]
-    tols = {"angle_inc": floor["rel"], "k_unrot": floor["rel"], "v": floor["rel"], "ssm": 5 * floor["rel"]}
+    tols = {"angle_inc": floor["rel"], "k_unrot": floor["rel"], "v": floor["rel"], "ssm_unrot": 5 * floor["rel"]}
+    if spec.assert_raw_prefill_state:
+        tols["ssm"] = 5 * floor["rel"]
     worst = {}
     for s in kept:
         has_prev = s == 0 or (s - 1) in kept
         prev_tag = None if not has_prev else ("prefill" if s == 0 else f"step{s - 1:03d}")
         prev_states = prefill_states if s == 0 else step_states[s - 1]
         for i in range(backend.cfg.n_layer):
-            e = state_errors(step_states[s][i], prev_states[i].angle, decode_npz, f"step{s:03d}", prev_tag, i)
+            e = state_errors(backend.cfg, step_states[s][i], prev_states[i].angle, decode_npz, f"step{s:03d}", prev_tag, i)
+            if "angle_inc" in e and s not in spec.angle_inc_steps:
+                e["angle_inc (not asserted)"] = e.pop("angle_inc")
             for q, v in e.items():
                 if q in tols:
                     assert v <= tols[q], f"first divergence: step {s} layer {i} {q}: {v:.4e} > {tols[q]:.4e}"
@@ -258,23 +357,31 @@ def test_05c_all_layers_all_steps_states(backend, decode_npz, decode_run, floor)
     for q, tol in tols.items():
         v, i, s = worst[q]
         check(f"[{backend.name}] steps {kept} worst {q} (L{i}, step {s})", "relRMS", v, tol)
-    for q, metric in (("angle_raw", "rms rad"), ("k_raw", "relRMS")):
+    for q, metric in (("angle_raw", "rms rad"), ("k_raw", "relRMS"), ("ssm", "relRMS"),
+                      ("angle_inc (not asserted)", "relRMS")):
+        if q in tols or q not in worst:
+            continue
         v, i, s = worst[q]
         info(f"[{backend.name}] steps {kept} worst {q} drift (L{i}, step {s})", metric, v)
 
 
-def test_05d_step_logits(backend, decode_npz, decode_run, floor):
-    """step_logits[s] predicts position 32+s. [0] comes from the prefill; [s>=1] from our step s-1."""
+def test_05d_step_logits(backend, decode_npz, decode_run, floor, spec):
+    """step_logits[s] predicts position 32+s. [0] comes from the prefill; [s>=1] from our step s-1.
+    MIMO: no step kernel run, so compare with parallel_logits only; tokens are fixed, not greedy."""
     prefill_logits, _, _, our_steps = decode_run
     ours = torch.cat([prefill_logits[0, -1:], our_steps[:-1]])  # (64, V)
-    gold = decode_npz["step_logits"].astype(np.float32)
     n = backend.name
-    check(f"[{n}] decode logits vs step_logits", "maxabs", max_abs(ours, gold), floor["abs"])
-    check(f"[{n}] decode logits vs step_logits", "relRMS", rel_rms(ours, gold), floor["rel"])
-    check(f"[{n}] decode logits vs parallel_logits", "maxabs",
-          max_abs(ours, decode_npz["parallel_logits"].astype(np.float32)), floor["abs"])
-    greedy = ours.argmax(-1).numpy()
-    assert (greedy == decode_npz["all_ids"][0, N_PROMPT:]).all(), "greedy tokens differ from golden"
+    par = decode_npz["parallel_logits"].astype(np.float32)
+    if spec.decode_mode == "step":
+        gold = decode_npz["step_logits"].astype(np.float32)
+        check(f"[{n}] decode logits vs step_logits", "maxabs", max_abs(ours, gold), floor["abs"])
+        check(f"[{n}] decode logits vs step_logits", "relRMS", rel_rms(ours, gold), floor["rel"])
+    else:
+        check(f"[{n}] decode logits vs parallel_logits", "relRMS", rel_rms(ours, par), floor["rel"])
+    check(f"[{n}] decode logits vs parallel_logits", "maxabs", max_abs(ours, par), floor["abs"])
+    if spec.decode_mode == "step":
+        greedy = ours.argmax(-1).numpy()
+        assert (greedy == decode_npz["all_ids"][0, N_PROMPT:]).all(), "greedy tokens differ from golden"
 
 
 # --------------------------------------------------------------------------------------
@@ -313,8 +420,8 @@ def test_07_lm_head(backend, text, floor):
 # 8. forward_len128: final_hidden and NLL
 # --------------------------------------------------------------------------------------
 
-def test_08_forward_len128(backend, floor):
-    f = np.load(GOLDEN / "forward_len128.npz")
+def test_08_forward_len128(backend, floor, spec):
+    f = np.load(spec.dir / "forward_len128.npz")
     ids = f["input_ids"]
     final_hidden, logits = backend.forward(ids)
     n = backend.name

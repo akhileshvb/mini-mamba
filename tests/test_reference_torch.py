@@ -11,22 +11,16 @@ import torch
 
 from mamba3 import reference_torch as R
 from tests._golden_suite import *  # noqa: F401,F403  (fixtures + tests)
-from tests._golden_suite import HAVE_GOLDEN
+from tests._golden_suite import SISO_SPEC
 
-ROOT = Path(__file__).resolve().parent.parent
-WEIGHTS = ROOT / "weights" / "siso-187m"
-
-pytestmark = pytest.mark.skipif(
-    not (WEIGHTS / "pytorch_model.bin").exists() or not HAVE_GOLDEN,
-    reason="needs weights/siso-187m and tests/golden/siso-187m/decode_trimmed.npz",
-)
+pytestmark = pytest.mark.skipif(not SISO_SPEC.available(),
+                                reason="needs weights/siso-187m and tests/golden/siso-187m/decode_trimmed.npz")
 
 
 class TorchBackend:
-    name = "torch-fp32"
-
-    def __init__(self):
-        self.cfg, self.p = R.load_model(WEIGHTS)
+    def __init__(self, weights: Path = SISO_SPEC.torch_weights):
+        self.cfg, self.p = R.load_model(weights)
+        self.name = "torch-fp32" if not self.cfg.is_mimo else f"torch-fp32-mimo{self.cfg.mimo_rank}"
 
     def text_forward(self, ids):
         rec = {}
@@ -55,5 +49,5 @@ class TorchBackend:
 
 
 @pytest.fixture(scope="module")
-def backend():
-    return TorchBackend()
+def backend(spec):
+    return TorchBackend(spec.torch_weights)
