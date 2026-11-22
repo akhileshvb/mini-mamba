@@ -14,3 +14,6 @@ tests/golden/**/*.zip
 
 # Full decode golden (~590 MB) is hosted on HF; tests use decode_trimmed.npz
 tests/golden/siso-187m/decode.npz
+
+# Downloaded datasets and tokenizer
+data/

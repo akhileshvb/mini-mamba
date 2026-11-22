@@ -10,6 +10,9 @@ uv venv .venv --python 3.13          # or: python3 -m venv .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/hf download state-spaces/mamba3-siso-187m --local-dir weights/siso-187m
 .venv/bin/python -m mamba3.convert                # -> weights/siso-187m-mlx
+# real text + tokenizer for eval/angle_drift.py (gitignored, under data/)
+.venv/bin/hf download Salesforce/wikitext --repo-type dataset --include "wikitext-103-raw-v1/test-*" --local-dir data/wikitext
+.venv/bin/hf download unsloth/Meta-Llama-3.1-8B tokenizer.json tokenizer_config.json special_tokens_map.json --local-dir data/tokenizer-llama31
 .venv/bin/python scripts/inspect_checkpoint.py   # print keys/shapes, cross-check modules.txt
 ```
 
@@ -19,9 +22,13 @@ Golden files are stored with Git LFS (`brew install git-lfs && git lfs install`)
 
 - `mamba3/reference_torch.py` — slow, explicit, fp32, token-by-token PyTorch CPU reference.
 - `mamba3/model.py` — the MLX port: `step` (decode), `forward_loop` / `forward_chunked` (prefill),
-  `Precision` (`fp32`, `cuda_bf16`), `QuantConfig` fake-quant hook points. Weights via
+  `Precision` (`fp32`; `native_bf16` / `native_fp16` = weights and Linears natively in low
+  precision, states fp32; `cuda_bf16` = fp32 with CUDA's bf16 rounding emulated; optional
+  `wrap_angles`), `QuantConfig` fake-quant hook points (weights, in_proj slices, `angle_inc`, state writes). Weights via
   `python -m mamba3.convert` → `weights/siso-187m-mlx/`.
-- `eval/bench.py` (latency/memory baseline), `eval/angle_drift.py` (fp32 vs bf16 angle drift) → `results/`.
+- `eval/bench.py` (latency, memory, weight bytes; baseline `native_bf16`) and `eval/angle_drift.py`
+  (`drift`: fp32 vs bf16 angle drift; `offset` / `quant` / `timescale`: does only relative angle error
+  matter?) → `results/`.
 - Tests: `pytest tests/` — `test_reference_torch.py` and `test_mlx.py` share the golden checks in
   `tests/_golden_suite.py`.
 - `third_party/mamba_ref/` — verbatim copies of the upstream `mamba_ssm` sources we port from.

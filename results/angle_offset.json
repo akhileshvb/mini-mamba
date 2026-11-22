@@ -1,0 +1,30 @@
+{
+  "offset_at_token": 1024,
+  "windows": 4,
+  "variants": {
+    "consistent offset c=1 rad (angle + k + ssm)": {
+      "mean_dnll": 1.3559350470231042e-07,
+      "max_abs_dnll": 0.000530242919921875,
+      "mean_abs_dnll_first64": 6.863847374916077e-06,
+      "mean_abs_dnll_last512": 2.0790379494428635e-05
+    },
+    "angle-only offset c=0.01 rad": {
+      "mean_dnll": -2.6385592058371593e-05,
+      "max_abs_dnll": 0.040192604064941406,
+      "mean_abs_dnll_first64": 0.003780646249651909,
+      "mean_abs_dnll_last512": 0.0016212628688663244
+    },
+    "angle-only offset c=0.1 rad": {
+      "mean_dnll": 0.00015729179879500401,
+      "max_abs_dnll": 0.37008094787597656,
+      "mean_abs_dnll_first64": 0.03817550651729107,
+      "mean_abs_dnll_last512": 0.016153769218362868
+    },
+    "angle-only offset c=1 rad": {
+      "mean_dnll": 0.05490588887607882,
+      "max_abs_dnll": 3.9754638671875,
+      "mean_abs_dnll_first64": 0.5381389483809471,
+      "mean_abs_dnll_last512": 0.15005708776880056
+    }
+  }
+}
