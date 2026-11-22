@@ -1,7 +1,8 @@
 # mini-mamba
 
-Mamba-3 (`state-spaces/mamba3-siso-187m`) ported to MLX on Apple silicon, verified
-against the official CUDA implementation.
+Mamba-3 (`state-spaces/mamba3-siso-187m` and `state-spaces/mamba3-mimo-187m`) ported to MLX on
+Apple silicon, verified against the official CUDA implementation. SISO is the rank-1 case of the
+same code.
 
 ## Setup
 
@@ -10,6 +11,8 @@ uv venv .venv --python 3.13          # or: python3 -m venv .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/hf download state-spaces/mamba3-siso-187m --local-dir weights/siso-187m
 .venv/bin/python -m mamba3.convert                # -> weights/siso-187m-mlx
+.venv/bin/hf download state-spaces/mamba3-mimo-187m --local-dir weights/mimo-187m
+.venv/bin/python -m mamba3.convert --src weights/mimo-187m --dst weights/mimo-187m-mlx
 # real text + tokenizer for eval/angle_drift.py (gitignored, under data/)
 .venv/bin/hf download Salesforce/wikitext --repo-type dataset --include "wikitext-103-raw-v1/test-*" --local-dir data/wikitext
 .venv/bin/hf download unsloth/Meta-Llama-3.1-8B tokenizer.json tokenizer_config.json special_tokens_map.json --local-dir data/tokenizer-llama31
@@ -26,14 +29,15 @@ Golden files are stored with Git LFS (`brew install git-lfs && git lfs install`)
   precision, states fp32; `cuda_bf16` = fp32 with CUDA's bf16 rounding emulated; optional
   `wrap_angles`), `QuantConfig` fake-quant hook points (weights, in_proj slices, `angle_inc`, state writes). Weights via
   `python -m mamba3.convert` → `weights/siso-187m-mlx/`.
-- `eval/bench.py` (latency, memory, weight bytes; baseline `native_bf16`) and `eval/angle_drift.py`
+- `eval/bench.py` (latency, memory, weight bytes, decode FLOPs; `--models siso-187m mimo-187m`; baseline `native_bf16`) and `eval/angle_drift.py`
   (`drift`: fp32 vs bf16 angle drift; `offset` / `quant` / `timescale`: does only relative angle error
   matter?) → `results/`.
 - Tests: `pytest tests/` — `test_reference_torch.py` and `test_mlx.py` share the golden checks in
-  `tests/_golden_suite.py`.
+  `tests/_golden_suite.py`; `test_reference_torch_mimo.py` / `test_mlx_mimo.py` re-run the same
+  tests on MIMO (only the `spec` fixture changes; what MIMO changes and why is in the suite docstring).
 - `third_party/mamba_ref/` — verbatim copies of the upstream `mamba_ssm` sources we port from.
 - `docs/mamba3_math.md` — the per-token update, with line citations into those copies.
-- `tests/golden/siso-187m/` — reference outputs from the official CUDA code.
+- `tests/golden/{siso,mimo}-187m/` — reference outputs from the official CUDA code.
 
 ## Golden reference files
 
@@ -41,17 +45,21 @@ Golden files are stored with Git LFS (`brew install git-lfs && git lfs install`)
 `mamba_ssm` implementation with bf16 weights and dumping intermediate tensors
 (as fp32, except `decode.npz:*_logits` which are fp16).
 
-Pins (fill in):
+Pins (fill in the TODOs):
 
-| | |
-|---|---|
-| GPU | NVIDIA L4 (from `meta.json`) |
-| torch | 2.14.1+cu130 (from `meta.json`) |
-| `mamba_ssm` commit | TODO |
-| HF model revision | TODO (local download was `6792c27c00f3bb41506db1066dcd1c51bb0f4b02`) |
-| dump script | TODO |
-| seeds for `forward_len*` | TODO |
-| text prompt (`layers_text`) | TODO |
+| | SISO (`siso-187m`) | MIMO (`mimo-187m`) |
+|---|---|---|
+| GPU | NVIDIA L4 (`meta.json`) | NVIDIA L4 (`meta.json`) |
+| torch | 2.14.1+cu130 (`meta.json`) | 2.14.1+cu130 (`meta.json`) |
+| `mamba_ssm` | TODO commit | from source, TODO commit |
+| `apache-tvm-ffi` | 0.1.11 | **0.1.9** (TileLang 0.1.8's JIT for the MIMO kernel fails on ≥ 0.1.10 with `'_NestedLoopCheckVisitor' object has no attribute '_inst'`) |
+| `tilelang` | — (no TileLang JIT on the SISO path, so tvm-ffi does not affect SISO math) | 0.1.8 |
+| `nvidia-cutlass-dsl` | TODO | 4.8.1 |
+| `quack-kernels` | TODO | installed (TODO version) |
+| HF model revision | TODO (local download was `6792c27c00f3bb41506db1066dcd1c51bb0f4b02`) | TODO |
+| dump script | TODO | same script, TODO commit |
+| seeds for `forward_len*` | TODO | TODO |
+| text prompt (`layers_text`) | TODO | same prompt (27 tokens) |
 
 Files:
 
@@ -69,10 +77,50 @@ Files:
   0, 1, 15, 63 (listed in `kept_steps`); everything else unchanged. 78 MB.
   Regenerate with `python scripts/trim_decode_golden.py`.
 
+`tests/golden/mimo-187m/` (same dump script; 120 MB unzipped, 179 MB with `decode_trimmed.npz`;
+the tests read 111 MB) differs in `decode.npz` only:
+
+- `decode_mode="prefill_snapshots"`: there is **no CUDA step-kernel run** (see known issues). The
+  decode tokens are a fixed sequence, `all_ids` = the first 96 of the seeded `forward_len128` ids
+  (checked), not greedy. "Step" states are separate CUDA prefills of lengths 33, 34, 48, 96
+  (`step000/001/015/063`, listed in `save_steps`); `prefill__*` is the length-32 prefill.
+  `step_logits` is identical to `parallel_logits` by construction (asserted, then dropped).
+- `decode_trimmed.npz`: `decode.npz` minus `step_logits`, plus `kept_steps = save_steps`
+  (`python scripts/trim_decode_golden.py tests/golden/mimo-187m`). `decode.npz` is not in git.
+
+### Golden data notes (MIMO)
+
+Measured with the fp32 torch reference (`python scripts/mimo_golden_consistency.py`):
+
+- **The length-32 snapshot is offset from the 33/34 runs in layers 4-11.** `step()` from the golden
+  length-32 state on `all_ids[32]` gives a one-token angle error 3-11x the error of the same step
+  from the length-33 state on `all_ids[33]` (layer 9: 3.4e-3 vs 3.0e-4 rad); layers 0-3 agree.
+  The error relative to the golden span shrinks ~1/n with span length (layer 9: 3.9e-2, 2.1e-2,
+  1.3e-3, 7e-4 for 1, 2, 16, 64 tokens), so it is a fixed offset of that run, not a per-token
+  increment error (SISO, whose golden steps come from one run, is flat at ~2e-3). Likely the
+  per-length TileLang recompilation. The tests assert the cross-step from the length-33 state and
+  report the angle from the length-32 state as info.
+- No second CUDA path exists in this set: the 96- and 128-token forwards agree to fp16 storage
+  precision (relRMS 9e-5 on the overlapping logits), so the noise floor EPS is borrowed from SISO.
+
+
 ## Known upstream issues
 
 Found while reading `mamba_ssm` at the vendored commit (`third_party/mamba_ref/COMMIT`):
 
+- **No CUDA step-kernel reference for MIMO.** The CuTe step kernel (`mamba3_step_fn`) needs
+  `nvidia-cutlass-dsl` ≥ 4.7, which needs an `apache-tvm-ffi` newer than TileLang 0.1.8 accepts
+  (the MIMO prefill kernel's JIT breaks on tvm-ffi ≥ 0.1.10), and cutlass-dsl ≤ 4.6.3 does not
+  provide the Mamba-3 step function. So MIMO decode can only be anchored to CUDA through prefill
+  snapshots (one `step()` from a golden prefill state vs the next golden prefill state).
+- **TileLang JIT-recompiles the MIMO kernel for every sequence length**, and crashed with
+  `CUDA_ERROR_ILLEGAL_ADDRESS` after several lengths in one session. Treat MIMO golden snapshots
+  from different lengths as separate runs (see the golden data notes).
+- **The upstream MIMO PyTorch reference rotates the wrong pairs.** `mamba3_MIMO_step_ref`
+  (`tests/ops/tilelang/test_mamba3_mimo.py:368-379`) rotates interleaved pairs `(2i, 2i+1)`; both
+  MIMO kernels pair `i` with `N/2 + i` (`modules/mamba3.py:360-368`,
+  `ops/tilelang/mamba3/mamba3_mimo_fwd.py:266-295`). The golden data settles it: halves give text
+  logits relRMS 9.4e-3 vs golden, interleaved pairs 3.1e-1. Our reference follows the kernels.
 - **`Mamba3.forward` → `step()` shape bug.** In decode (`seqlen_offset > 0`), `forward` passes
   `u` of shape `(B, 1, D)` straight to `step()`, which expects `(B, D)`
   (`modules/mamba3.py:171-172` vs the docstring at `:323`), so decoding through

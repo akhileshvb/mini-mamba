@@ -1,6 +1,7 @@
-# Mamba-3 SISO: the exact per-token update
+# Mamba-3 SISO (and MIMO): the exact per-token update
 
-Scope: `state-spaces/mamba3-siso-187m` (SISO, `is_outproj_norm=False`, `rope_fraction=0.5`).
+Scope: `state-spaces/mamba3-siso-187m` (SISO, `is_outproj_norm=False`, `rope_fraction=0.5`), §0-§8.
+§9 gives what changes for `state-spaces/mamba3-mimo-187m` (MIMO rank R = 4); SISO is its R = 1 case.
 Citations are `file:line` into the verbatim upstream copies under
 [`third_party/mamba_ref/`](../third_party/mamba_ref/) (commit in `COMMIT`). Paths below drop the
 `third_party/mamba_ref/mamba_ssm/` prefix.
@@ -189,3 +190,66 @@ Model (`models/mixer_seq_simple.py:196-218, 285-288`): `h = embedding(ids)`, the
 then `final_hidden = norm_f(h + res)` (fused; `norm_f`'s own `forward` never runs), then
 `logits = final_hidden @ embedding.weightᵀ`. Embeddings are tied (`:273-275`). The vocab is
 already a multiple of 16, so there is no padding (`:245-246`).
+
+## 9. MIMO (`mamba3-mimo-187m`, R = 4)
+
+Everything in §1-§8 holds with the changes below. Sources: the mixer (`modules/mamba3.py`), the CuTe
+step reference `selective_state_update_fused_ref_v2` (`ops/cute/mamba3/mamba3_step_fn.py:741-813`),
+and the TileLang prefill kernel (`ops/tilelang/mamba3/mamba3_mimo_fwd.py`, vendored from the same
+commit).
+
+**Sizes** (config + checkpoint, both checked):
+
+| quantity | SISO | MIMO | source |
+|---|---|---|---|
+| `R = mimo_rank` | 1 | **4** | `config.json`; `modules/mamba3.py:87-88` |
+| `d_in_proj = 2E + 2NGR + 3H + S` | 3432 | 3072 + 1024 + 72 + 32 = **4200** | `modules/mamba3.py:107` |
+| B, C slices | (N) | **(R, G, N) = (4, 1, 128)**, `rearrange "(r g n)"`, rank-major | `modules/mamba3.py:189-190, 288-289` |
+| `d_intermediate` → MLP hidden | 1536 → 1536 | 1264 → **1280** (`multiple_of=128`): fc1 768→2560, fc2 1280→768 | `modules/mlp.py:24` |
+| prefill `chunk_size` | 64 | **16** (`64 / R`) | `config.json`; `modules/mamba3.py:64` |
+| `fused_add_norm` | true | **false** | `config.json`; §8 note below |
+
+Decoding FLOPs: the Linears are the same 373.5 M/token in both (the wider in_proj is offset by the
+smaller MLP); the SSM core is 16.7 M (SISO) vs 59.6 M (MIMO) per token (`eval/bench.py:decode_flops`).
+
+**MIMO-only parameters** (the checkpoint has exactly these three extra keys per layer, 15 vs 12):
+
+| param | shape | runtime dtype | init | role |
+|---|---|---|---|---|
+| `mimo_x` (Ψ) | (H, R, P) = (24, 4, 64) | **fp32** (built without `dtype`, like `dt_bias`) | 1/R | up-projects x per rank: `x_r = x ⊙ mimo_x[:, r]` |
+| `mimo_z` (ζ) | (24, 4, 64) | fp32 | 1 | per-rank gate input: `z_r = z ⊙ mimo_z[:, r]` |
+| `mimo_o` (Φ) | (24, 4, 64) | fp32 | 1/R | down-projects the R outputs |
+
+(`modules/mamba3.py:129-137`.) `B_bias`, `C_bias` are (H, R, N) = (24, 4, 128): per head and rank.
+B_norm / C_norm are shared over ranks (one (N,) weight, normalized over N per rank). There is no
+per-rank x/z in_proj: x and z are (H, P) as in SISO, and the rank comes only from Ψ, ζ, Φ and B/C.
+
+**Rotation pairs halves, not neighbors.** For MIMO the rotary step kernel runs with
+`rotate_pairwise=False` (`modules/mamba3.py:363`): dim `i` is rotated with dim `N/2 + i` for
+`i < S`; dims `S..N/2-1` and `N/2+S..N-1` pass through (`ops/triton/mamba3/mamba3_mimo_rotary_step.py:300-324`).
+The TileLang prefill kernel uses the same pairing (`mamba3_mimo_fwd.py:266-295`: `q[n]` with
+`q[N/2 + n]`, n < N/rotary_dim_divisor = 32). All R ranks share the per-head angle.
+
+**State update and readout** (per head; `x_r = x ⊙ Ψ_r`, `k_r`, `q_r` rotated + biased per rank):
+
+```
+S_t   = α_t S_{t-1} + β_t Σ_r x_{t-1,r} ⊗ k_{t-1,r} + γ_t Σ_r x_{t,r} ⊗ k_{t,r}     (P x N, one state)
+y_r   = S_t q_{t,r} + D x_{t,r}                                                     (per rank)
+y     = Σ_r Φ_r ⊙ y_r ⊙ silu(z ⊙ ζ_r)
+```
+
+(`mamba3_step_fn.py:789-809`; the TileLang forward computes the same: Ψ at `mamba3_mimo_fwd.py:227`,
+D·Ψx at `:355`, ζ-gate at `:380-388`, Φ and the rank sum at `:406-412`.) The decode states are
+`angle (B,H,S)`, `ssm (B,H,P,N)` fp32, **`k (B,R,H,N)`** (all ranks' rotated+biased B; bf16 in CUDA,
+`modules/mamba3.py:462-467`), and `v (B,H,P)` = x (not per rank; Ψ is applied when it is used).
+SISO is R = 1 with Ψ = ζ = Φ = 1 (what CUDA's `step()` passes, `modules/mamba3.py:377-380`).
+
+**Prefill roundings (CUDA, for reference; not emulated).** The TileLang kernel holds q, k (after
+bias and rotation), Ψx, the same-token q·k block and the per-rank outputs in bf16, and sums the R
+per-rank outputs in a bf16 accumulator (`mamba3_mimo_fwd.py:406-412`). The final angle is wrapped
+(`ops/tilelang/mamba3/mamba3_mimo.py:83`), FINAL_K is the last token's rotated k in bf16 (`:301`),
+and the v state is `V[:, -1]` (`mamba3_mimo.py:127`).
+
+**§8 with `fused_add_norm=false`** (`modules/block.py:51-54, 64-67`; `models/mixer_seq_simple.py:203-205`):
+`res = h + res` (fp32), then `h = norm(res.to(bf16))`. Same function in exact arithmetic; under bf16
+the norm reads a bf16-rounded residual. `Precision.act` emulates this (`mamba3/model.py:norm_input`).
