@@ -53,18 +53,24 @@ class Precision:
                  (mamba3_mimo_rotary_step.py:198-199). The chunked prefill kernel keeps them fp32.
       step_trap: decode only. step() computes sigmoid(trap) in bf16 (mamba3.py:285). The chunked
                  kernel computes it in fp32 (mamba3_siso_fwd.py:297-302).
-    Not emulated: kernel-internal approximations (PTX tanh/sin/cos approx, TF32 tl.dot in the
-    chunked kernel, accumulation order).
+      prefill_kernel: forward_chunked only. The bf16 operands inside the chunked Triton kernel
+                 (Q_store/K_store are bf16, mamba3_siso_fwd.py:612-613): rotated q (L351);
+                 k_rot*scale (L336-337); the carried state for the readout (L406); the intra-chunk
+                 scores before @V (L418); the decayed V for the state update (L441-443).
+    Not emulated: PTX tanh/sin/cos/sigmoid/exp2 approximations, TF32 in fp32 tl.dot, accumulation
+    order. forward_loop has no kernel-internal roundings to emulate (CUDA has no such path).
     """
     name: str
     act: bool = False
     kv_state: bool = False
     step_qk: bool = False
     step_trap: bool = False
+    prefill_kernel: bool = False
 
 
 FP32 = Precision("fp32")
-CUDA_BF16 = Precision("cuda_bf16", act=True, kv_state=True, step_qk=True, step_trap=True)
+CUDA_BF16 = Precision("cuda_bf16", act=True, kv_state=True, step_qk=True, step_trap=True,
+                      prefill_kernel=True)
 PRECISIONS = {p.name: p for p in (FP32, CUDA_BF16)}
 
 
@@ -430,13 +436,14 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
 
         S'_t = α_t S'_{t-1} + scale_t x_t⊗k_t,    scale_t = γ_t + σ_t,   σ_t = (1-trap_{t+1}) dt_{t+1}
         S_t  = S'_t - σ_t x_t⊗k_t                 (σ_{L-1} = 0: there is no next token yet)
-        y_t  = S_t q_t + D x_t = S'_t q_t - σ_t (q_t·k_t) x_t + D x_t
+        y_t  = S_t q_t + D x_t = Σ_{s<t} exp(cs_t-cs_s) scale_s (q_t·k_s) x_s      (strictly causal)
+                               + exp(cs_t) q_t·S'_{chunk start}                     (carried state)
+                               + (D + γ_t q_t·k_t) x_t                              (diagonal)
 
-    S' is a plain linear recurrence. Within a chunk it is a masked, decay-weighted attention
-    exp(cs_t - cs_s)·scale_s·(q_t·k_s), plus the carried state; cs = cumsum(A·dt) within the chunk.
-    The cached (k, v) from before the prefill enter through S'_{-1} = S_{-1} + σ_{-1} v⊗k, with
-    σ_{-1} = (1-trap_0) dt_0. (Same decomposition as the upstream mamba3_siso_fwd_ref,
-    tests/ops/triton/test_mamba3_siso.py:249-320.)
+    cs = cumsum(A·dt) within the chunk. The cached (k, v) from before the prefill enter through
+    S'_{-1} = S_{-1} + σ_{-1} v⊗k, with σ_{-1} = (1-trap_0) dt_0. This is the form of the CUDA
+    kernel (mamba3_siso_fwd.py:275-450), so Precision.prefill_kernel can round its bf16 operands
+    at the same places.
     """
     assert phase == "prefill"
     Bsz, L, _ = u.shape
@@ -465,22 +472,29 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     _rec(record, f"{prefix}.C_norm.out0", C)
     B = mx.repeat(B, H // G, axis=3)                                   # (B, L, R, H, N)
     C = mx.repeat(C, H // G, axis=3)
-    k = B + w("B_bias").transpose(1, 0, 2)
-    q = C + w("C_bias").transpose(1, 0, 2)
+    k = (B + w("B_bias").transpose(1, 0, 2))[:, :, 0]                  # (B, L, H, N), rank 0
+    q = (C + w("C_bias").transpose(1, 0, 2))[:, :, 0]
 
     # §4: cumulative angle at every position, rotate
     inc = math.pi * mx.tanh(ang_raw)[:, :, None, :] * dt[..., None]   # (B, L, H, S)
     angles = st.angle[:, None] + mx.cumsum(inc, axis=1)
-    k = rotate_pairwise(k, angles[:, :, None])[:, :, 0]               # (B, L, H, N)
-    q = rotate_pairwise(q, angles[:, :, None])[:, :, 0]
+    k_rot = rotate_pairwise(k, angles)
+    q_rot = rotate_pairwise(q, angles)
 
-    # §5: heads-first layout for the scan
-    qh, kh, xh = (t.transpose(0, 2, 1, 3) for t in (q, k, x))         # (B, H, L, ·)
-    a = (A * dt).transpose(0, 2, 1)                                    # (B, H, L) log-decay
+    # §5: per-token scalars, heads-first (B, H, L)
+    a = (A * dt).transpose(0, 2, 1)                                    # log-decay
     dt_h, trap_h = dt.transpose(0, 2, 1), trap.transpose(0, 2, 1)
     gamma = trap_h * dt_h
     sigma = mx.concatenate([((1 - trap_h) * dt_h)[..., 1:], mx.zeros((Bsz, H, 1), F32)], axis=-1)
     scale = gamma + sigma
+    qk_diag = gamma * mx.sum(q * k, axis=-1).transpose(0, 2, 1)       # γ_t q_t·k_t (rotation-invariant)
+
+    # Kernel operands (Q_store, K_store); bf16 under prec.prefill_kernel
+    rk = prec.prefill_kernel
+    qh = _bf16(q_rot.transpose(0, 2, 1, 3), rk)                         # (B, H, L, N)
+    kh = _bf16(k_rot.transpose(0, 2, 1, 3) * scale[..., None], rk)      # scaled, then stored
+    xh = x.transpose(0, 2, 1, 3)                                        # (B, H, L, P)
+
     sigma_init = ((1 - trap_h) * dt_h)[..., 0]                          # (B, H)
     S = st.ssm + sigma_init[..., None, None] * (st.v[..., :, None] * st.k[:, 0][..., None, :])
 
@@ -490,26 +504,25 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
         qc, kc, xc = qh[:, :, sl], kh[:, :, sl], xh[:, :, sl]
         cs = mx.cumsum(a[:, :, sl], axis=-1)                           # (B, H, Lc)
         Lc = cs.shape[-1]
-        causal = mx.tril(mx.ones((Lc, Lc), dtype=mx.bool_))
-        seg = mx.where(causal, cs[..., :, None] - cs[..., None, :], -mx.inf)
-        M = (qc @ kc.swapaxes(-1, -2)) * mx.exp(seg) * scale[:, :, sl][..., None, :]
-        yc = M @ xc                                                    # intra-chunk
-        yc = yc + mx.exp(cs)[..., None] * (qc @ S.swapaxes(-1, -2))    # carried state
-        yc = yc - (sigma[:, :, sl] * mx.sum(qc * kc, axis=-1))[..., None] * xc   # diagonal correction
+        yc = mx.exp(cs)[..., None] * (qc @ _bf16(S, rk).swapaxes(-1, -2))          # carried state
+        strict = mx.tril(mx.ones((Lc, Lc), dtype=mx.bool_), k=-1)
+        decay = mx.exp(mx.minimum(cs[..., :, None] - cs[..., None, :], 0.0))
+        scores = mx.where(strict, (qc @ kc.swapaxes(-1, -2)) * decay, 0.0)
+        yc = yc + _bf16(scores, rk) @ xc                                            # strictly causal
+        yc = yc + (w("D")[None, :, None] + qk_diag[:, :, sl])[..., None] * xc      # diagonal + D skip
         ys.append(yc)
-        w_s = mx.exp(cs[..., -1:] - cs) * scale[:, :, sl]              # weight of each token at chunk end
-        S = mx.exp(cs[..., -1])[..., None, None] * S + (xc * w_s[..., None]).swapaxes(-1, -2) @ kc
+        v_dec = _bf16(xc * mx.exp(cs[..., -1:] - cs)[..., None], rk)               # decayed to chunk end
+        S = mx.exp(cs[..., -1])[..., None, None] * S + v_dec.swapaxes(-1, -2) @ kc
 
     # §6-§7
     y = mx.concatenate(ys, axis=2).transpose(0, 2, 1, 3)               # (B, L, H, P)
-    y = y + w("D")[:, None] * x
     y = _bf16(y * silu(z), prec.act).reshape(Bsz, L, H * P)
     _rec(record, f"{prefix}.out_proj.in0", y)
     out = _bf16(y @ w("out_proj.weight").T, prec.act)
     _rec(record, f"{prefix}.out_proj.out0", out)
 
     # σ_{L-1} = 0, so S'_{L-1} = S_{L-1}. Raw state; the caller writes it (finish_prefill).
-    new = LayerState(angle=angles[:, -1], ssm=S, k=k[:, -1][:, None], v=x[:, -1])
+    new = LayerState(angle=angles[:, -1], ssm=S, k=k_rot[:, -1][:, None], v=x[:, -1])
     return out, new
 
 
