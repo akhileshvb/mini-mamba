@@ -1,4 +1,7 @@
-"""Slow, explicit, token-by-token PyTorch CPU reference for Mamba-3 SISO.
+"""Slow, explicit, token-by-token PyTorch CPU reference for Mamba-3 (SISO and MIMO).
+
+SISO is the R = 1 case of the same code: it has no mimo_x/z/o parameters, which is the same as
+setting them to ones (what CUDA's step() passes for SISO, mamba3.py:377-380).
 
 This is the ground-truth recurrence (the decode-path math), applied one token at a time
 for every position, including the prompt. No fused kernels, no chunking, no CUDA.
@@ -100,6 +103,37 @@ def rotate_pairwise(t: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
     return torch.cat([torch.stack([r0, r1], dim=-1).flatten(-2), rest], dim=-1)
 
 
+def rotate_halves(t: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
+    """Rotate pairs (i, i + N/2), i < S, of `t` by angle[..., i]; all other dims pass through.
+
+    t: (..., N); angle: (..., S). The MIMO convention: the rotary step kernel with
+    rotate_pairwise=False (mamba3_mimo_rotary_step.py:300-324) and the TileLang prefill kernel
+    (mamba3_mimo_fwd.py:265-275) both pair dim i with dim N/2 + i.
+    """
+    S, half = angle.shape[-1], t.shape[-1] // 2
+    t0, t1 = t[..., :half], t[..., half:]
+    cos, sin = torch.cos(angle), torch.sin(angle)
+    r0 = t0[..., :S] * cos - t1[..., :S] * sin
+    r1 = t0[..., :S] * sin + t1[..., :S] * cos
+    return torch.cat([r0, t0[..., S:], r1, t1[..., S:]], dim=-1)
+
+
+def rotate(cfg: Config, t: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
+    """The model's RoPE convention: interleaved pairs for SISO, halves for MIMO."""
+    return rotate_pairwise(t, angle) if cfg.rotate_pairwise else rotate_halves(t, angle)
+
+
+def mimo_proj(p: dict, prefix: str, name: str) -> torch.Tensor | None:
+    """mimo_{x,z,o} as (R, H, P), or None for SISO (= ones)."""
+    w = p.get(f"{prefix}.mimo_{name}")
+    return None if w is None else w.permute(1, 0, 2)
+
+
+def up(t: torch.Tensor, w: torch.Tensor | None) -> torch.Tensor:
+    """(B, H, P) -> per-rank (B, R, H, P): t * w[r]. SISO: just add the rank axis."""
+    return t[:, None] if w is None else t[:, None] * w
+
+
 def _rec(record: dict | None, name: str, value: torch.Tensor) -> None:
     """Append one token's tensor to record[name] (stacked along a new seq axis later)."""
     if record is not None:
@@ -112,7 +146,7 @@ def _rec(record: dict | None, name: str, value: torch.Tensor) -> None:
 
 def mixer_step(cfg: Config, p: dict, prefix: str, u: torch.Tensor, st: LayerState,
                record: dict | None = None, in_proj_hook=None) -> torch.Tensor:
-    """One Mamba-3 SISO token update. u: (B, d_model). Updates `st` in place, returns (B, d_model).
+    """One Mamba-3 token update. u: (B, d_model). Updates `st` in place, returns (B, d_model).
 
     in_proj_hook: optional fn(name, tensor) -> tensor applied to the in_proj output (used by
     eval/angle_drift.py to round it to bf16 as CUDA does). None = the plain fp32 reference.
@@ -137,7 +171,7 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: torch.Tensor, st: LayerStat
     dt = F.softplus(dd_dt + w("dt_bias"))                            # (B, H)
     trap = torch.sigmoid(trap_raw)                                   # (B, H)
 
-    # §3 B/C RMSNorm, broadcast groups -> heads, per-head bias
+    # §3 B/C RMSNorm, broadcast groups -> heads, per-head per-rank bias
     _rec(record, f"{prefix}.B_norm.in0", B)
     _rec(record, f"{prefix}.C_norm.in0", C)
     B = rms_norm(B, w("B_norm.weight"), cfg.bc_norm_eps)
@@ -151,25 +185,28 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: torch.Tensor, st: LayerStat
 
     # §4 angle accumulation (no wrap) and rotation of q, k
     st.angle = st.angle + math.pi * torch.tanh(ang_raw)[:, None, :] * dt[:, :, None]  # (B, H, S)
-    k = rotate_pairwise(k, st.angle[:, None])  # angle broadcast over R
-    q = rotate_pairwise(q, st.angle[:, None])
+    k = rotate(cfg, k, st.angle[:, None])  # angle broadcast over R
+    q = rotate(cfg, q, st.angle[:, None])
 
-    # §5 trapezoidal state update (SISO: R == 1, so take rank 0)
+    # §5 trapezoidal state update. Rank r sees x_r = x * mimo_x[r]; ranks sum into one state
+    # (selective_state_update_fused_ref_v2, mamba3_step_fn.py:741-813).
+    xp, zp, op = (mimo_proj(p, prefix, n) for n in ("x", "z", "o"))
     alpha = torch.exp(A * dt)
     beta = (1 - trap) * dt * alpha
     gamma = trap * dt
-    k0, q0, k_prev = k[:, 0], q[:, 0], st.k[:, 0]                 # (B, H, N)
-    outer_prev = st.v[..., :, None] * k_prev[..., None, :]          # (B, H, P, N)
-    outer_cur = x[..., :, None] * k0[..., None, :]
+    x_r, v_r = up(x, xp), up(st.v, xp)                              # (B, R, H, P)
+    outer_prev = torch.einsum("brhp,brhn->bhpn", v_r, st.k)          # (B, H, P, N)
+    outer_cur = torch.einsum("brhp,brhn->bhpn", x_r, k)
     st.ssm = (alpha[..., None, None] * st.ssm
               + beta[..., None, None] * outer_prev
               + gamma[..., None, None] * outer_cur)
     st.k = k
     st.v = x
 
-    # §6 readout with post-update state, D skip, SiLU gate
-    y = torch.einsum("bhpn,bhn->bhp", st.ssm, q0) + w("D")[None, :, None] * x
-    y = y * F.silu(z)
+    # §6 per-rank readout with post-update state, D skip, SiLU gate; down-project over ranks
+    y_r = torch.einsum("bhpn,brhn->brhp", st.ssm, q) + w("D")[None, None, :, None] * x_r
+    y_r = y_r * F.silu(up(z, zp))
+    y = y_r[:, 0] if op is None else (y_r * op).sum(dim=1)          # (B, H, P)
 
     # §7 out_proj
     y = y.reshape(Bsz, H * P)
@@ -198,7 +235,9 @@ def gated_mlp(p: dict, prefix: str, h: torch.Tensor, record: dict | None = None)
 
 def block_step(cfg: Config, p: dict, i: int, h: torch.Tensor, res: torch.Tensor | None,
                st: LayerState, record: dict | None = None, in_proj_hook=None) -> tuple[torch.Tensor, torch.Tensor]:
-    """Block with the fused add+norm convention (block.py:57-88). Returns (mlp_out, residual)."""
+    """Block: add -> norm -> mixer -> add -> norm -> MLP (block.py:44-88). Returns (mlp_out, residual).
+
+    fused_add_norm only changes where CUDA rounds to bf16 (§8); in fp32 both are this."""
     pre = f"backbone.layers.{i}"
     _rec(record, f"{pre}.in0", h)
     res = h if res is None else h + res
