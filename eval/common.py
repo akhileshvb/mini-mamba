@@ -143,6 +143,33 @@ def ef_fq(absmax: float, bits: int, mode: str, stats: dict | None = None):
     return fn
 
 
+def per_token_fq(bits: int):
+    """Symmetric b-bit RTN with one dynamic scale per token: absmax over the last (channel) axis."""
+    qmax = 2 ** (bits - 1) - 1
+
+    def fn(x):
+        delta = mx.maximum(mx.max(mx.abs(x), axis=-1, keepdims=True), 1e-30) / qmax
+        return mx.clip(mx.round(x / delta), -qmax, qmax) * delta
+    return fn
+
+
+def ef_per_token_fq(bits: int):
+    """Error feedback (as ef_fq) with a per-token scale: v_t = x_t + r_{t-1}, Δ_t = absmax(v_t)/qmax,
+    q_t = RTN(v_t; Δ_t), r_t = v_t - q_t."""
+    qmax = 2 ** (bits - 1) - 1
+
+    def fn(x):
+        xn = np.array(x.astype(mx.float32), dtype=np.float64)
+        q, r = np.empty_like(xn), np.zeros(xn.shape[::2])
+        for t in range(xn.shape[1]):
+            v = xn[:, t] + r
+            d = np.maximum(np.abs(v).max(-1, keepdims=True), 1e-30) / qmax
+            q[:, t] = np.clip(np.round(v / d), -qmax, qmax) * d
+            r = v - q[:, t]
+        return mx.array(q.astype(np.float32))
+    return fn
+
+
 def with_stats(fn, delta: float, stats: dict):
     """Wrap a fake quant so the error (q - x) moments per channel are accumulated in `stats`."""
     def wrapped(x):

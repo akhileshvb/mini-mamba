@@ -20,6 +20,7 @@ class Config:
     rope_fraction: float
     A_floor: float
     mimo_rank: int = 1         # R; SISO is R = 1 with no mimo_x/z/o parameters
+    mimo: bool = False         # is_mimo in config.json; stays True for a MIMO model truncated to R = 1
     fused_add_norm: bool = True  # False for the MIMO checkpoint (only affects bf16 rounding, §8)
     chunk_size: int = 64       # CUDA prefill chunk length (64 SISO, 16 MIMO); our scan accepts any
     norm_eps: float = 1e-5     # norm_epsilon default in mixer_seq_simple.create_block
@@ -35,7 +36,7 @@ class Config:
 
     @property
     def is_mimo(self) -> bool:
-        return self.mimo_rank > 1
+        return self.mimo
 
     @property
     def rotate_pairwise(self) -> bool:
@@ -70,6 +71,6 @@ class Config:
             vocab_size=raw["vocab_size"], d_state=ssm["d_state"], expand=ssm["expand"],
             headdim=ssm["headdim"], ngroups=ssm["ngroups"], rope_fraction=ssm["rope_fraction"],
             A_floor=ssm["A_floor"],
-            mimo_rank=ssm["mimo_rank"] if ssm["is_mimo"] else 1,  # mamba3.py:87-88
+            mimo_rank=ssm["mimo_rank"] if ssm["is_mimo"] else 1, mimo=bool(ssm["is_mimo"]),  # mamba3.py:87-88
             fused_add_norm=raw["fused_add_norm"], chunk_size=ssm["chunk_size"],
         )

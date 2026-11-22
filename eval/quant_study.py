@@ -1,7 +1,8 @@
 """Quantization studies on real text (WikiText-103 test), fp32 MLX model with wrap_angles on.
 
     python -m eval.quant_study ef       [--out results/]   # activation slices: RTN / floor / error feedback
-    python -m eval.quant_study weights  [--long]           # in_proj weight rows of angles / dd_dt
+    python -m eval.quant_study loo                         # 4-bit leave-one-out over in_proj slices
+    python -m eval.quant_study weights  [--long]           # angle-path weight rows; W4A8
     python -m eval.quant_study state                       # recurrent states on write (decode path)
 
 ef (SISO): the angles and dd_dt in_proj slices at 4 and 3 bits, one scale per (layer, slice) from
@@ -11,13 +12,20 @@ ef (SISO): the angles and dd_dt in_proj slices at 4 and 3 bits, one scale per (l
   quantized channel: mean error (bias) and its std over all evaluated tokens, in units of the
   quant step Δ. Metrics: mean ΔNLL and mean KL(fp || quantized) over 4 x 2079 positions.
 
-weights (SISO and MIMO): only the in_proj weight rows producing the angles slice, or only the dd_dt
-  rows, at 8 / 4 / 3 bits, symmetric per-output-channel RTN (absmax per row). ΔNLL and KL vs token
-  position out to 4096 (4 windows; --long: 8192, 2 windows). Per-channel output bias: the error
-  e = (W_q - W) u on the fp model's own in_proj inputs u over the evaluated tokens; reported as
-  |mean e| / rms e (1 = a pure bias, 0 = zero-mean noise) and |mean e| / std(W u) (bias relative to
-  the channel's signal). "+EF": the weight-quantized model with the same slice's activation also
-  quantized at N bits with error feedback (RTN), scale from calibration.
+loo (SISO, table-(b) windows): every in_proj slice at 4 bits except one at 8 bits, for each slice,
+  plus all-4-bit and all-8-bit references; two granularities: static (one scale per (layer, slice)
+  from calibration absmax, as in `ef`) and dynamic per-token (one scale per token per slice).
+
+weights (SISO and MIMO): (1) only the in_proj weight rows producing the angles slice, or only the
+  dd_dt rows, at 8 / 4 / 3 bits, symmetric per-output-channel RTN (absmax per row); "+EF" (angles
+  only): the same slice's activation also quantized at N bits with error feedback, calibrated
+  scale. (2) The main realistic config W4A8: every block Linear weight (in_proj, out_proj, fc1,
+  fc2) 4-bit per output channel, the tied embedding / lm_head unquantized; every in_proj output
+  slice 8-bit with a per-token scale; with and without error feedback on the angles slice (per-token
+  scale). ΔNLL and KL vs token position out to 4096 (4 windows; --long: 8192, 2 windows).
+  Per-channel output bias of the weight-row configs: the error e = (W_q - W) u on the fp model's own
+  in_proj inputs u over the evaluated tokens; reported as |mean e| / rms e (1 = a pure bias, 0 =
+  zero-mean noise) and |mean e| / std(W u) (bias relative to the channel's signal).
 
 state (SISO and MIMO): fake quant of the recurrent state on every write, in the decode path (each
   token is a compiled step(); the chunked prefill only writes the final state): ssm at 8 / 4 bits
@@ -36,8 +44,9 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-from eval.common import (QUANT_PREC, accumulate_error, bucket, calib_absmax, ef_fq, error_summary,
-                         kl_dnll_per_position, uniform_fq, windows, with_stats, write_csv, write_json)
+from eval.common import (QUANT_PREC, bucket, calib_absmax, ef_fq, ef_per_token_fq, error_summary,
+                         kl_dnll_per_position, per_token_fq, uniform_fq, windows, with_stats, write_csv,
+                         write_json)
 from mamba3 import model as M
 
 CALIB_WIN, N_CALIB = 2080, 2          # the calibration windows of eval/angle_drift.py (tokens 0..4157)
@@ -116,6 +125,35 @@ def main_ef(args):
 
 
 # ======================================================================================
+# loo: 4-bit leave-one-out over the in_proj slices
+# ======================================================================================
+
+def main_loo(args):
+    cfg, p = M.load_model("weights/siso-187m-mlx")
+    calib = windows(CALIB_WIN, N_CALIB)
+    ev = windows(EF_WIN, N_EF, skip=N_CALIB)
+    amax = calib_absmax(cfg, p, calib, SLICES)
+    fh0 = _forward(cfg, p, ev)
+    rows = []
+    for gran in ("static per-(layer,slice)", "per-token"):
+        def q(bits, s, gran=gran):
+            if gran == "per-token":
+                return lambda i: per_token_fq(bits)
+            return lambda i: uniform_fq(amax[(i, s)], bits, "rtn")
+        configs = [("all 4b", None, 4), ("all 8b", None, 8)] + [(f"all 4b except {s} at 8b", s, 4) for s in SLICES]
+        for name, keep, bits in configs:
+            fh = _forward(cfg, p, ev, quant=_rules(cfg, {s: q(8 if s == keep else bits, s) for s in SLICES}))
+            kl, d = kl_dnll_per_position(p, fh0, fh, ev)
+            rows.append({"granularity": gran, "config": name, "slice_at_8b": keep or "", "mean_dnll": float(d.mean()),
+                         "mean_kl": float(kl.mean())})
+            print(f"[{gran}] {name:30s} ΔNLL {d.mean():+.4f}  KL {kl.mean():.4f}")
+    meta = {"model": "siso-187m", "precision": QUANT_PREC.name, "eval": f"{N_EF} x {EF_WIN - 1} positions",
+            "quantized": "in_proj output activation slices only (RTN, symmetric); weights unquantized"}
+    write_json(args.out / "quant_loo.json", {"meta": meta, "rows": rows})
+    write_csv(args.out / "quant_loo.csv", rows)
+
+
+# ======================================================================================
 # weights: in_proj rows of the angles / dd_dt slices
 # ======================================================================================
 
@@ -132,6 +170,18 @@ def quantize_rows(w: mx.array, rows: slice, bits: int) -> mx.array:
     delta = mx.max(mx.abs(sub), axis=1, keepdims=True) / qmax
     q = mx.clip(mx.round(sub / delta), -qmax, qmax) * delta
     return mx.concatenate([w[:rows.start], q, w[rows.stop:]], axis=0)
+
+
+def w4_all_linears(cfg, p) -> dict:
+    """Every block Linear (in_proj, out_proj, fc1, fc2) at 4 bits, symmetric per output channel.
+    The tied embedding / lm_head is left unquantized."""
+    q = dict(p)
+    for i in range(cfg.n_layer):
+        for k in ("mixer.in_proj", "mixer.out_proj", "mlp.fc1", "mlp.fc2"):
+            name = f"backbone.layers.{i}.{k}.weight"
+            q[name] = quantize_rows(p[name], slice(0, p[name].shape[0]), 4)
+    mx.eval(q)
+    return q
 
 
 def output_bias(cfg, p, pq, rec, s: str) -> dict:
@@ -165,7 +215,24 @@ def main_weights(args):
         rec = {}
         fh0 = _forward(cfg, p, ev, record=rec)
         configs = [(s, b, False) for s in ("angles", "dd_dt") for b in (8, 4, 3)]
-        configs += [(s, b, True) for s in ("angles", "dd_dt") for b in (4, 3)]
+        configs += [("angles", b, True) for b in (4, 3)]           # error feedback: angles only
+        for cfg_name, ef in (("W4A8", False), ("W4A8 + angles EF", True)):
+            t0 = time.time()
+            pq = w4_all_linears(cfg, p)
+            slice_q = {s: (lambda i: ef_per_token_fq(8)) if (ef and s == "angles") else (lambda i: per_token_fq(8))
+                       for s in SLICES}
+            fh = _forward(cfg, pq, ev, quant=_rules(cfg, slice_q))
+            kl, d = kl_dnll_per_position(p, fh0, fh, ev)
+            row = {"model": model, "config": cfg_name, "slice": "all", "bits": 4, "ef": ef, "positions": int(kl.shape[1]),
+                   "mean_dnll": float(d.mean()), "mean_kl": float(kl.mean()),
+                   **{f"mean_kl_{a}_{b}": float(kl[:, a:b].mean()) for a, b in ((0, 512), (512, 2048), (2048, None))
+                      if b is None or b <= kl.shape[1]}}
+            summary.append(row)
+            xc, kb = bucket(kl, BUCKET)
+            _, db = bucket(d, BUCKET)
+            curves += [{"model": model, "config": cfg_name, "position": float(x), "kl": float(a), "dnll": float(b)}
+                       for x, a, b in zip(xc, kb, db)]
+            print(f"[{model}] {cfg_name:34s} ΔNLL {row['mean_dnll']:+.4f}  KL {row['mean_kl']:.4f}  ({time.time() - t0:.0f}s)")
         for s, bits, ef in configs:
             t0 = time.time()
             pq = dict(p)
@@ -296,11 +363,11 @@ def plot_curves(curves, path: Path, title: str) -> None:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("study", choices=["ef", "weights", "state"])
+    ap.add_argument("study", choices=["ef", "loo", "weights", "state"])
     ap.add_argument("--long", action="store_true", help="weights: 2 windows of 8192 instead of 4 of 4096")
     ap.add_argument("--out", type=Path, default=Path("results"))
     args = ap.parse_args()
-    {"ef": main_ef, "weights": main_weights, "state": main_state}[args.study](args)
+    {"ef": main_ef, "loo": main_loo, "weights": main_weights, "state": main_state}[args.study](args)
 
 
 if __name__ == "__main__":

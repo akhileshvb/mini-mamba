@@ -106,10 +106,63 @@ def _bf16(x: mx.array, on: bool) -> mx.array:
     return x.astype(BF16).astype(F32) if on else x
 
 
-def _lin(x: mx.array, weight: mx.array, prec: "Precision") -> mx.array:
-    """A bias-free Linear, run natively in the weight's dtype (output in that dtype).
+@dataclass(frozen=True)
+class QWeight:
+    """A weight matrix stored with MLX's affine group quantization (mx.quantize): per row, groups of
+    `group_size` input columns share a scale and a bias. Used through mx.quantized_matmul."""
+    wq: mx.array
+    scales: mx.array
+    biases: mx.array
+    group_size: int
+    bits: int
+    shape: tuple
 
-    The output is then bf16-rounded if the emulation flag `act` is set."""
+    @property
+    def dtype(self):
+        return self.scales.dtype
+
+    @property
+    def ndim(self) -> int:
+        return 2
+
+    @property
+    def nbytes(self) -> int:
+        return self.wq.nbytes + self.scales.nbytes + self.biases.nbytes
+
+    def rows(self, idx: mx.array) -> mx.array:
+        """Dequantized rows w[idx] (an embedding gather), shape idx.shape + (in,)."""
+        flat = idx.reshape(-1)
+        out = mx.dequantize(self.wq[flat], self.scales[flat], self.biases[flat], self.group_size, self.bits)
+        return out.reshape(*idx.shape, self.shape[1])
+
+
+def quantize_params(params: dict, bits: int = 4, group_size: int = 64) -> dict:
+    """Real low-bit weights: every 2-D matrix (block Linears and the tied embedding / lm_head) as
+    a QWeight via mx.quantize; scales/biases in the matrix's current dtype. Re-ties lm_head."""
+    out = {}
+    for k, v in params.items():
+        if v.ndim == 2 and k != "lm_head.weight" and not isinstance(v, QWeight):
+            wq, sc, bi = mx.quantize(v, group_size=group_size, bits=bits)
+            out[k] = QWeight(wq, sc, bi, group_size, bits, tuple(v.shape))
+        else:
+            out[k] = v
+    out["lm_head.weight"] = out["backbone.embedding.weight"]
+    mx.eval([a for v in out.values() for a in ((v.wq, v.scales, v.biases) if isinstance(v, QWeight) else (v,))])
+    return out
+
+
+def embed(p: dict, ids: mx.array) -> mx.array:
+    w = p["backbone.embedding.weight"]
+    return w.rows(ids) if isinstance(w, QWeight) else w[ids]
+
+
+def _lin(x: mx.array, weight, prec: "Precision") -> mx.array:
+    """A bias-free Linear, run natively in the weight's dtype (output in that dtype); a QWeight
+    runs as mx.quantized_matmul. The output is then bf16-rounded if the emulation flag `act` is set."""
+    if isinstance(weight, QWeight):
+        y = mx.quantized_matmul(x.astype(weight.dtype), weight.wq, weight.scales, weight.biases,
+                                transpose=True, group_size=weight.group_size, bits=weight.bits)
+        return _bf16(y, prec.act)
     return _bf16(x.astype(weight.dtype) @ weight.T, prec.act)
 
 
@@ -483,7 +536,7 @@ def model_step(cfg: Config, p: dict, token: mx.array, cache: Cache, prec: Precis
                quant: QuantConfig | None = None, phase: str = "step", record: dict | None = None,
                logits: bool = True):
     """Consume one token per batch row. token: (B,) int. Returns (final_hidden, logits | None, cache)."""
-    h = p["backbone.embedding.weight"][token]
+    h = embed(p, token)
     _rec(record, "backbone.embedding.out0", h)
     res, new_cache = None, []
     for i in range(cfg.n_layer):
@@ -692,6 +745,8 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     # §6-§7: per-rank output, gate with z_r = z * mimo_z[r], down-project over ranks
     y_r = mx.concatenate(ys, axis=2).reshape(Bsz, H, L, R, P) + y_same
     y_r = y_r.transpose(0, 2, 3, 1, 4) * silu(up(z, zp, 2))            # (B, L, R, H, P)
+    if record is not None:   # each rank's term of the down-projection (eval/rank_study.py)
+        _rec(record, f"{prefix}.rank_out", y_r if op is None else y_r * op)
     y = y_r[:, :, 0] if op is None else mx.sum(y_r * op, axis=2)       # (B, L, H, P)
     y = _bf16(y, prec.act).reshape(Bsz, L, H * P)
     _rec(record, f"{prefix}.out_proj.in0", y)
@@ -719,7 +774,7 @@ def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | No
     cache = init_cache(cfg, Bsz) if cache is None else cache
     per_call = {} if record is not None else None
     mixer = lambda *a: mixer_chunked(*a, chunk_size=chunk_size)  # noqa: E731
-    h = p["backbone.embedding.weight"][input_ids]
+    h = embed(p, input_ids)
     _rec(per_call, "backbone.embedding.out0", h)
     res, new_cache = None, []
     for i in range(cfg.n_layer):
