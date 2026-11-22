@@ -50,4 +50,43 @@ Files:
 - `decode.npz` — 32-token prompt then 64 greedy single-token steps with the CuTe step kernel
   (`decode_mode="step"`). `step_logits[s]` predicts position 32+s; `parallel_logits` are the same
   positions from one full forward. `prefill__L{i}_{angle,ssm,k,v}` are states after the prompt,
-  `step{sss}__L{i}_*` are states after consuming `all_ids[32+s]`.
+  `step{sss}__L{i}_*` are states after consuming `all_ids[32+s]`. **Not in git** (592 MB; hosted on HF).
+- `decode_trimmed.npz` — what the tests use: `decode.npz` with step states kept only at steps
+  0, 1, 15, 63 (listed in `kept_steps`); everything else unchanged. 78 MB.
+  Regenerate with `python scripts/trim_decode_golden.py`.
+
+## Known upstream issues
+
+Found while reading `mamba_ssm` at the vendored commit (`third_party/mamba_ref/COMMIT`):
+
+- **`Mamba3.forward` → `step()` shape bug.** In decode (`seqlen_offset > 0`), `forward` passes
+  `u` of shape `(B, 1, D)` straight to `step()`, which expects `(B, D)`
+  (`modules/mamba3.py:171-172` vs the docstring at `:323`), so decoding through
+  `MambaLMHeadModel` with `inference_params` breaks unless `step()` is called directly or patched.
+- **Dead dtype conversion in `load_state_dict_hf`.** It `return`s the `torch.load` result before
+  the `dtype` conversion and device move below it (`utils/hf.py:18-22`). Harmless in practice
+  because `load_state_dict` copies into already-typed parameters.
+
+## Source vs. assumptions
+
+What the upstream source says, where it differed from what we first assumed
+(details and line citations in [`docs/mamba3_math.md`](docs/mamba3_math.md)):
+
+- **k/v decode states are bf16 in CUDA**, not fp32: allocated in the model dtype
+  (`modules/mamba3.py:469-480`). Only `angle` and `ssm` states are fp32. The golden k/v values are
+  exactly bf16-representable.
+- **`dt_bias`, `B_bias`, `C_bias`, `D` are fp32 at runtime** even under
+  `from_pretrained(dtype=bf16)`: they are constructed as fp32 (`modules/mamba3.py:111-122, 140`) and
+  `load_state_dict` preserves the parameter dtype. Hence `softplus(dd_dt + dt_bias)` runs in fp32.
+- **B/C biases are per head**, shape `(nheads, rank, d_state) = (24, 1, 128)`, not per group, so the
+  decode `k` state is per head.
+- **Angle wrapping differs by path.** The prefill kernel wraps the cumulative angle mod 2π
+  (`ops/triton/mamba3/angle_dt.py:108,117`); the decode rotary kernel never wraps
+  (`ops/triton/mamba3/mamba3_mimo_rotary_step.py:76-80`). Golden prefill angles are in [0, 2π); step
+  angles reach ~±219 rad by step 63. Compare angles circularly.
+- **trap sigmoid placement.** `step()` applies `sigmoid(trap)` in bf16 in `_preprocess`
+  (`modules/mamba3.py:285`); `forward()` passes the raw value and the chunked kernel applies the
+  sigmoid in fp32 (`ops/triton/mamba3/mamba3_siso_fwd.py:297-302`).
+- **Angle drift vs CUDA is expected.** CUDA rounds `in_proj` outputs (incl. `dd_dt`, `angles`) to
+  bf16; the decode angle state is an undamped integrator, so fp32-vs-CUDA angle error grows ~linearly
+  with tokens (see `eval/angle_drift.py`).
