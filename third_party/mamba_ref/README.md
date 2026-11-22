@@ -18,4 +18,5 @@ the source of truth for the math. Not imported by our code (most need CUDA/Trito
 | `mamba_ssm/ops/cute/mamba3/mamba3_step_fn.py` | Decode: CuTe SSM step kernel (+ `selective_state_update_fused_ref_v2`) |
 | `mamba_ssm/ops/triton/mamba3/angle_dt.py` | Prefill: angle cumsum (wrapped mod 2π) |
 | `mamba_ssm/ops/triton/mamba3/mamba3_siso_{combined,fwd}.py`, `utils.py` | Prefill: chunked SISO kernel |
+| `mamba_ssm/utils/hf.py` | Checkpoint loading (note: `load_state_dict_hf` returns before its dtype conversion) |
 | `tests/ops/triton/test_mamba3_siso.py` | Upstream pure-PyTorch refs `mamba3_siso_step_ref` / `mamba3_siso_fwd_ref` |

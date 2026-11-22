@@ -19,16 +19,20 @@ Notation: `D = d_model = 768`, `E = d_inner = 1536`, `H = nheads = 24`, `P = hea
 | `S = split_tensor_size // 2` | **32** | `modules/mamba3.py:103` |
 | `d_in_proj = 2E + 2NGR + 3H + S` | 3072+256+72+32 = **3432** | `modules/mamba3.py:107` |
 
-Per-layer mixer parameters (checkpoint shapes, all bf16):
+Per-layer mixer parameters. All are stored as bf16 in the checkpoint. The runtime dtype is what the
+CUDA module holds under `from_pretrained(dtype=bf16)`:
 
-| param | shape | source |
-|---|---|---|
-| `in_proj.weight` | (3432, 768), no bias | `modules/mamba3.py:108` |
-| `dt_bias` | (H,) | `modules/mamba3.py:117` |
-| `B_bias`, `C_bias` | **(H, R, N) = (24, 1, 128): per head**, not per group | `modules/mamba3.py:121-122` |
-| `B_norm.weight`, `C_norm.weight` | (N,), eps 1e-5, no bias | `modules/mamba3.py:126-127`, `ops/triton/layernorm_gated.py:415-425` |
-| `D` | (H,) | `modules/mamba3.py:140` |
-| `out_proj.weight` | (768, 1536), no bias | `modules/mamba3.py:157` |
+| param | shape | runtime dtype | source |
+|---|---|---|---|
+| `in_proj.weight` | (3432, 768), no bias | bf16 | `modules/mamba3.py:108` |
+| `dt_bias` | (H,) | **fp32** (built from an fp32 tensor, no `dtype` kwarg) | `modules/mamba3.py:111-117` |
+| `B_bias`, `C_bias` | **(H, R, N) = (24, 1, 128): per head**, not per group | **fp32** (explicit `dtype=torch.float32`) | `modules/mamba3.py:121-122` |
+| `B_norm.weight`, `C_norm.weight` | (N,), eps 1e-5, no bias | bf16 | `modules/mamba3.py:126-127`, `ops/triton/layernorm_gated.py:415-425` |
+| `D` | (H,) | **fp32** (default dtype) | `modules/mamba3.py:140` |
+| `out_proj.weight` | (768, 1536), no bias | bf16 | `modules/mamba3.py:157` |
+
+`load_state_dict` copies values into the existing parameters and keeps their dtype. So the four
+fp32 parameters hold bf16-representable values in fp32.
 
 There is no `A_log` parameter: A is fully data-dependent. There is also no conv1d.
 
@@ -63,8 +67,16 @@ trap_h  = sigmoid(trap_raw_h)                        # λ in the paper
 - In `step`, `trap = sigmoid(trap_proj)` is applied in `_preprocess` (`:285`). In `forward`
   the raw value is passed in, and the chunked kernel applies the sigmoid itself
   (`ops/triton/mamba3/mamba3_siso_fwd.py:297-302`). The math is the same in both paths.
-- Dtypes in the CUDA reference: `dd_dt + dt_bias` and `softplus` run in bf16 (both operands are bf16).
-  A is computed in fp32 (`.to(torch.float32)` at `:282`). `ADT = A * DT` is fp32 (`:197`).
+- Dtypes in the CUDA reference: `dd_dt` (and `angles`) come out of `in_proj` as **bf16**.
+  `dd_dt + dt_bias` promotes to **fp32** because `dt_bias` is an fp32 parameter (§0), so `softplus` and
+  `dt` are fp32. A is fp32 (`.to(torch.float32)` at `:282`), and so is `ADT = A * DT` (`:197`).
+  In `step`, `sigmoid(trap)` runs in bf16 (`:285`). In the chunked kernel it runs in fp32 (`mamba3_siso_fwd.py:297-298`).
+- Verified against the golden data: emulating bf16 rounding of the in_proj output followed by an fp32
+  softplus reproduces the CUDA layer-0 angle trajectory with a flat 0.006 rad RMS error over 96 tokens.
+  A bf16 softplus emulation drifts to 0.064 rad.
+- Consequence for comparisons: the bf16 rounding of `dd_dt`/`angles` is the main source of angle-state
+  error versus CUDA. The decode angle state is an undamped integrator (§4), so that error grows about
+  linearly with the number of tokens consumed.
 
 ## 3. B / C: RMSNorm, then per-head bias
 
