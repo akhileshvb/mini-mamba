@@ -19,7 +19,9 @@ class Config:
     ngroups: int
     rope_fraction: float
     A_floor: float
-    mimo_rank: int = 1
+    mimo_rank: int = 1         # R; SISO is R = 1 with no mimo_x/z/o parameters
+    fused_add_norm: bool = True  # False for the MIMO checkpoint (only affects bf16 rounding, §8)
+    chunk_size: int = 64       # CUDA prefill chunk length (64 SISO, 16 MIMO); our scan accepts any
     norm_eps: float = 1e-5     # norm_epsilon default in mixer_seq_simple.create_block
     bc_norm_eps: float = 1e-5  # Mamba3.B_norm / C_norm
 
@@ -30,6 +32,16 @@ class Config:
     @property
     def nheads(self) -> int:
         return self.d_inner // self.headdim
+
+    @property
+    def is_mimo(self) -> bool:
+        return self.mimo_rank > 1
+
+    @property
+    def rotate_pairwise(self) -> bool:
+        """SISO rotates interleaved pairs (2i, 2i+1); MIMO rotates halves (i, i + N/2)
+        (mamba3.py:360-368; mamba3_mimo_fwd.py:265-275)."""
+        return not self.is_mimo
 
     @property
     def num_rope_angles(self) -> int:
@@ -48,13 +60,16 @@ class Config:
     def from_json(cls, path: str | Path) -> "Config":
         raw = json.loads(Path(path).read_text())
         ssm = raw["ssm_cfg"]
-        assert ssm["layer"] == "Mamba3" and not ssm["is_mimo"] and not ssm["is_outproj_norm"], \
-            "reference only implements SISO without out-proj norm"
+        assert ssm["layer"] == "Mamba3" and not ssm["is_outproj_norm"], \
+            "out-proj norm (is_outproj_norm) not implemented"
         assert raw["rms_norm"] and raw["tie_embeddings"] and not raw["attn_layer_idx"]
+        assert raw["residual_in_fp32"], "residual stream is always fp32 here"
         assert raw["vocab_size"] % raw["pad_vocab_size_multiple"] == 0, "vocab padding not handled"
         return cls(
             d_model=raw["d_model"], n_layer=raw["n_layer"], d_intermediate=raw["d_intermediate"],
             vocab_size=raw["vocab_size"], d_state=ssm["d_state"], expand=ssm["expand"],
             headdim=ssm["headdim"], ngroups=ssm["ngroups"], rope_fraction=ssm["rope_fraction"],
             A_floor=ssm["A_floor"],
+            mimo_rank=ssm["mimo_rank"] if ssm["is_mimo"] else 1,  # mamba3.py:87-88
+            fused_add_norm=raw["fused_add_norm"], chunk_size=ssm["chunk_size"],
         )
