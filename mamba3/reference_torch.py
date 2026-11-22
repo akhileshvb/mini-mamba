@@ -111,14 +111,20 @@ def _rec(record: dict | None, name: str, value: torch.Tensor) -> None:
 # --------------------------------------------------------------------------------------
 
 def mixer_step(cfg: Config, p: dict, prefix: str, u: torch.Tensor, st: LayerState,
-               record: dict | None = None) -> torch.Tensor:
-    """One Mamba-3 SISO token update. u: (B, d_model). Updates `st` in place, returns (B, d_model)."""
+               record: dict | None = None, in_proj_hook=None) -> torch.Tensor:
+    """One Mamba-3 SISO token update. u: (B, d_model). Updates `st` in place, returns (B, d_model).
+
+    in_proj_hook: optional fn(name, tensor) -> tensor applied to the in_proj output (used by
+    eval/angle_drift.py to round it to bf16 as CUDA does). None = the plain fp32 reference.
+    """
     Bsz = u.shape[0]
     H, P, N, G, R = cfg.nheads, cfg.headdim, cfg.d_state, cfg.ngroups, cfg.mimo_rank
     w = lambda name: p[f"{prefix}.{name}"]  # noqa: E731
 
     # §1 in_proj and split
     zxbc = u @ w("in_proj.weight").T
+    if in_proj_hook is not None:
+        zxbc = in_proj_hook(f"{prefix}.in_proj", zxbc)
     _rec(record, f"{prefix}.in_proj.out0", zxbc)
     z, x, B, C, dd_dt, dd_A, trap_raw, ang_raw = torch.split(zxbc, cfg.split_sizes, dim=-1)
     z = z.view(Bsz, H, P)
@@ -191,14 +197,14 @@ def gated_mlp(p: dict, prefix: str, h: torch.Tensor, record: dict | None = None)
 
 
 def block_step(cfg: Config, p: dict, i: int, h: torch.Tensor, res: torch.Tensor | None,
-               st: LayerState, record: dict | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+               st: LayerState, record: dict | None = None, in_proj_hook=None) -> tuple[torch.Tensor, torch.Tensor]:
     """Block with the fused add+norm convention (block.py:57-88). Returns (mlp_out, residual)."""
     pre = f"backbone.layers.{i}"
     _rec(record, f"{pre}.in0", h)
     res = h if res is None else h + res
     h = rms_norm(res, p[f"{pre}.norm.weight"], cfg.norm_eps)
     _rec(record, f"{pre}.mixer.in0", h)
-    h = mixer_step(cfg, p, f"{pre}.mixer", h, st, record)
+    h = mixer_step(cfg, p, f"{pre}.mixer", h, st, record, in_proj_hook)
     _rec(record, f"{pre}.mixer.out0", h)
     res = h + res
     h = rms_norm(res, p[f"{pre}.norm2.weight"], cfg.norm_eps)
@@ -211,13 +217,13 @@ def block_step(cfg: Config, p: dict, i: int, h: torch.Tensor, res: torch.Tensor 
 
 
 def model_step(cfg: Config, p: dict, token: torch.Tensor, states: list[LayerState],
-               record: dict | None = None, logits: bool = True):
+               record: dict | None = None, logits: bool = True, in_proj_hook=None):
     """Consume one token per batch row. token: (B,) int. Returns (final_hidden, logits | None)."""
     h = p["backbone.embedding.weight"][token]
     _rec(record, "backbone.embedding.out0", h)
     res = None
     for i in range(cfg.n_layer):
-        h, res = block_step(cfg, p, i, h, res, states[i], record)
+        h, res = block_step(cfg, p, i, h, res, states[i], record, in_proj_hook)
     final_hidden = rms_norm(h + res, p["backbone.norm_f.weight"], cfg.norm_eps)
     _rec(record, "lm_head.in0", final_hidden)
     out = None
@@ -228,7 +234,7 @@ def model_step(cfg: Config, p: dict, token: torch.Tensor, states: list[LayerStat
 
 
 def forward(cfg: Config, p: dict, input_ids: torch.Tensor, states: list[LayerState] | None = None,
-            record: dict | None = None, logits: bool = True):
+            record: dict | None = None, logits: bool = True, in_proj_hook=None):
     """Run tokens one at a time. input_ids: (B, L).
 
     Returns (final_hidden (B, L, D), logits (B, L, V) or None, states).
@@ -242,7 +248,7 @@ def forward(cfg: Config, p: dict, input_ids: torch.Tensor, states: list[LayerSta
     per_tok = {} if record is not None else None
     hiddens, all_logits = [], []
     for t in range(L):
-        fh, lg = model_step(cfg, p, input_ids[:, t], states, per_tok, logits)
+        fh, lg = model_step(cfg, p, input_ids[:, t], states, per_tok, logits, in_proj_hook)
         hiddens.append(fh)
         if logits:
             all_logits.append(lg)
