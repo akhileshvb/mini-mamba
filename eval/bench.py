@@ -8,7 +8,8 @@ Measures, per precision policy:
     would be 2.1 GB). Median of N_PREFILL_REPS after one warmup run.
   * prefill via the step loop (forward_loop) at L = 128, for reference.
   * decode: per-token latency of `step` (greedy argmax fed back, mx.eval every token), median over
-    256 tokens after 16 warmup tokens, from a 128-token prefill.
+    256 tokens after 16 warmup tokens, from a 128-token prefill; eager and mx.compile'd
+    (M.compile_step).
   * peak memory (mx.get_peak_memory, reset before each measurement).
   * weight bytes by component, from the stored dtypes. lm_head is tied to the embedding, so it is
     the same bytes: not counted twice in the total. Per decode token, the full matrix is read once,
@@ -116,21 +117,22 @@ def bench_prefill(cfg, p, prec, L, loop=False, reps=N_PREFILL_REPS) -> dict:
             "tokens_per_s": L / med, "peak_mem_gb": mx.get_peak_memory() / 1e9, "reps": reps}
 
 
-def bench_decode(cfg, p, prec, prompt_len=128) -> dict:
+def bench_decode(cfg, p, prec, prompt_len=128, compiled=False) -> dict:
     ids = mx.array(np.random.default_rng(0).integers(0, cfg.vocab_size, (1, prompt_len)))
     logits, cache = _prefill_last_logits(cfg, p, ids, prec)
     tok = mx.argmax(logits, axis=-1)
+    step = M.compile_step(cfg, p, prec) if compiled else (lambda t, c: M.step(cfg, p, t, c, prec))
     mx.reset_peak_memory()
     times = []
-    for i in range(DECODE_WARMUP + DECODE_TOKENS):
+    for i in range(DECODE_WARMUP + DECODE_TOKENS):    # warmup also absorbs the compile
         t0 = time.perf_counter()
-        _, logits, cache = M.step(cfg, p, tok, cache, prec)
+        _, logits, cache = step(tok, cache)
         tok = mx.argmax(logits, axis=-1)
         mx.eval(tok, [st.arrays() for st in cache])
         if i >= DECODE_WARMUP:
             times.append(time.perf_counter() - t0)
     med = statistics.median(times)
-    return {"prompt_len": prompt_len, "tokens": DECODE_TOKENS, "warmup": DECODE_WARMUP,
+    return {"compiled": compiled, "prompt_len": prompt_len, "tokens": DECODE_TOKENS, "warmup": DECODE_WARMUP,
             "median_ms": med * 1e3, "p10_ms": float(np.percentile(times, 10)) * 1e3,
             "p90_ms": float(np.percentile(times, 90)) * 1e3, "tokens_per_s": 1 / med,
             "peak_mem_gb": mx.get_peak_memory() / 1e9}
@@ -166,15 +168,18 @@ def run_one(report: dict, model: str, prec_name: str) -> None:
     r["prefill"] = [bench_prefill(cfg, p, prec, L) for L in PREFILL_LENS]
     r["prefill"].append(bench_prefill(cfg, p, prec, 128, loop=True, reps=3))
     r["decode"] = bench_decode(cfg, p, prec)
-    r["decode"]["effective_gb_per_s"] = wb["decode_bytes_per_token"] / (r["decode"]["median_ms"] / 1e3) / 1e9
+    r["decode_compiled"] = bench_decode(cfg, p, prec, compiled=True)
+    for k in ("decode", "decode_compiled"):
+        r[k]["effective_gb_per_s"] = wb["decode_bytes_per_token"] / (r[k]["median_ms"] / 1e3) / 1e9
     report["results"][name] = r
     print(f"[{name}] weights: " + ", ".join(f"{k} {v / 1e6:.1f} MB" for k, v in wb.items() if k != "note"))
     for row in r["prefill"]:
         print(f"[{name}] prefill {row['path']:7s} L={row['L']:5d}: {row['median_s']*1e3:8.1f} ms "
               f"({row['tokens_per_s']:8.0f} tok/s), peak {row['peak_mem_gb']:.2f} GB")
-    d = r["decode"]
-    print(f"[{name}] decode: median {d['median_ms']:.2f} ms/token (p10 {d['p10_ms']:.2f}, p90 {d['p90_ms']:.2f}) "
-          f"= {d['tokens_per_s']:.1f} tok/s, ~{d['effective_gb_per_s']:.0f} GB/s weights, peak {d['peak_mem_gb']:.2f} GB")
+    for k in ("decode", "decode_compiled"):
+        d = r[k]
+        print(f"[{name}] {k}: median {d['median_ms']:.2f} ms/token (p10 {d['p10_ms']:.2f}, p90 {d['p90_ms']:.2f}) "
+              f"= {d['tokens_per_s']:.1f} tok/s, ~{d['effective_gb_per_s']:.0f} GB/s weights, peak {d['peak_mem_gb']:.2f} GB")
     fl = r["decode_flops"]
     print(f"[{name}] decode FLOPs/token: linear {fl['linear'] / 1e6:.1f} M, ssm core {fl['ssm_core'] / 1e6:.1f} M")
 

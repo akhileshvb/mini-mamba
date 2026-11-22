@@ -318,6 +318,35 @@ def test_B06_decode_64_steps_logits(parity_decode):
            metric="maxabs")
 
 
+def test_B08_compiled_decode_64_steps(mlx_model, parity_decode, decode_npz):
+    """M.compile_step (mx.compile'd decode) on the same 64 steps from the same chunked prefill:
+    states and logits vs torch fp32 under the same 8*eps rule as the eager step (B05/B06)."""
+    cfg, p = mlx_model
+    ids = decode_npz["all_ids"]
+    cs = M.compile_step(cfg, p)
+    _, lg, cache = M.forward_chunked(cfg, p, mx.array(ids[:, :N_PROMPT]))
+    logits, worst = [lg[0, -1]], (0.0, None)
+    for s in range(N_STEPS):
+        _, l, cache = cs(mx.array(ids[:, N_PROMPT + s]), cache)
+        mx.eval(l, [st.arrays() for st in cache])
+        logits.append(l[0])
+        for i in range(cfg.n_layer):
+            for f in STATE_FIELDS:
+                a = to_np(getattr(cache[i], f))
+                b = to_np(getattr(parity_decode["32"][0][s][i], f))
+                c = to_np(getattr(parity_decode["64"][0][s][i], f))
+                val = np.linalg.norm(a - b) / np.linalg.norm(b)
+                tol = PARITY_FACTOR * np.linalg.norm(b - c) / np.linalg.norm(c)
+                assert val <= tol, f"first divergence: step {s} layer {i} {f}: {val:.3e} > {tol:.3e}"
+                if val / tol > worst[0]:
+                    worst = (val / tol, (s, i, f, val, tol))
+    s, i, f, val, tol = worst[1]
+    check(f"[compiled step vs torch] decode states worst ratio (step {s}, L{i}, {f})", "relRMS", val, tol)
+    parity("compiled decode logits (64 positions)", mx.stack(logits[:-1]), parity_decode["32"][1], parity_decode["64"][1])
+    info("[compiled vs eager step] decode logits (64 positions)", "relRMS",
+         rel_rms(to_t(mx.stack(logits[:-1])), to_t(parity_decode["mlx"][1])))
+
+
 def _nll_from_hidden(final_hidden, W, ids, chunk=256):
     """Per-position next-token NLL without materializing (L, V) logits all at once."""
     out = []

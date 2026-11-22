@@ -1,0 +1,171 @@
+{
+  "system": {
+    "chip": "Apple M4 Pro",
+    "macos": "26.6.2",
+    "memory_gb": 24.0,
+    "mlx": "0.32.4",
+    "device": "Device(gpu, 0)",
+    "git_commit": "71d82f6",
+    "python": "3.13.15"
+  },
+  "baseline": "native_bf16",
+  "timestamp": "2026-11-22T12:30:14",
+  "results": {
+    "siso-187m/native_bf16": {
+      "weight_bytes": {
+        "embedding (= tied lm_head)": 197001216,
+        "ssm_mixers": 91879680,
+        "mlps": 84934656,
+        "norms": 76800,
+        "total": 373892352,
+        "decode_bytes_per_token": 373893888,
+        "note": "lm_head is tied to the embedding (same bytes, counted once in total). Per decode token: all of mixers+mlps+norms, the full matrix once for lm_head, plus one embedding row for the gather."
+      },
+      "decode_flops": {
+        "linear": 373506048,
+        "ssm_core": 16662528,
+        "total": 390168576
+      },
+      "prefill": [
+        {
+          "path": "chunked",
+          "L": 128,
+          "median_s": 0.019107082975097,
+          "min_s": 0.018877458991482854,
+          "tokens_per_s": 6699.086415588782,
+          "peak_mem_gb": 0.42922472,
+          "reps": 5
+        },
+        {
+          "path": "chunked",
+          "L": 1024,
+          "median_s": 0.08211341709829867,
+          "min_s": 0.08181633404456079,
+          "tokens_per_s": 12470.556410704,
+          "peak_mem_gb": 0.66784588,
+          "reps": 5
+        },
+        {
+          "path": "chunked",
+          "L": 4096,
+          "median_s": 0.3382427910109982,
+          "min_s": 0.335017041885294,
+          "tokens_per_s": 12109.644636496676,
+          "peak_mem_gb": 1.072881408,
+          "reps": 5
+        },
+        {
+          "path": "loop",
+          "L": 128,
+          "median_s": 0.5477292920695618,
+          "min_s": 0.507606792030856,
+          "tokens_per_s": 233.69208449005856,
+          "peak_mem_gb": 0.392844556,
+          "reps": 3
+        }
+      ],
+      "decode": {
+        "compiled": false,
+        "prompt_len": 128,
+        "tokens": 256,
+        "warmup": 16,
+        "median_ms": 4.885666479822248,
+        "p10_ms": 4.708353488240391,
+        "p90_ms": 5.25791704421863,
+        "tokens_per_s": 204.68036533602725,
+        "peak_mem_gb": 0.392674008,
+        "effective_gb_per_s": 76.52873759274765
+      },
+      "decode_compiled": {
+        "compiled": true,
+        "prompt_len": 128,
+        "tokens": 256,
+        "warmup": 16,
+        "median_ms": 3.140708024147898,
+        "p10_ms": 3.071770479436964,
+        "p90_ms": 3.251396003179252,
+        "tokens_per_s": 318.3995431320964,
+        "peak_mem_gb": 0.393916832,
+        "effective_gb_per_s": 119.04764311908323
+      }
+    },
+    "mimo-187m/native_bf16": {
+      "weight_bytes": {
+        "embedding (= tied lm_head)": 197001216,
+        "ssm_mixers": 107804928,
+        "mlps": 70778880,
+        "norms": 76800,
+        "total": 375661824,
+        "decode_bytes_per_token": 375663360,
+        "note": "lm_head is tied to the embedding (same bytes, counted once in total). Per decode token: all of mixers+mlps+norms, the full matrix once for lm_head, plus one embedding row for the gather."
+      },
+      "decode_flops": {
+        "linear": 373506048,
+        "ssm_core": 59572224,
+        "total": 433078272
+      },
+      "prefill": [
+        {
+          "path": "chunked",
+          "L": 128,
+          "median_s": 0.03450720803812146,
+          "min_s": 0.03413004206959158,
+          "tokens_per_s": 3709.369933916224,
+          "peak_mem_gb": 0.499007892,
+          "reps": 5
+        },
+        {
+          "path": "chunked",
+          "L": 1024,
+          "median_s": 0.24209149996750057,
+          "min_s": 0.2414060840383172,
+          "tokens_per_s": 4229.805673216392,
+          "peak_mem_gb": 0.9309535,
+          "reps": 5
+        },
+        {
+          "path": "chunked",
+          "L": 4096,
+          "median_s": 0.95117279200349,
+          "min_s": 0.9505151249468327,
+          "tokens_per_s": 4306.262788880289,
+          "peak_mem_gb": 2.244120396,
+          "reps": 5
+        },
+        {
+          "path": "loop",
+          "L": 128,
+          "median_s": 0.6514348750934005,
+          "min_s": 0.557126541971229,
+          "tokens_per_s": 196.48932670613897,
+          "peak_mem_gb": 0.397235216,
+          "reps": 3
+        }
+      ],
+      "decode": {
+        "compiled": false,
+        "prompt_len": 128,
+        "tokens": 256,
+        "warmup": 16,
+        "median_ms": 5.544687563087791,
+        "p10_ms": 5.209603987168521,
+        "p90_ms": 5.936979025136679,
+        "tokens_per_s": 180.35281314265941,
+        "peak_mem_gb": 0.396796856,
+        "effective_gb_per_s": 67.7519437706236
+      },
+      "decode_compiled": {
+        "compiled": true,
+        "prompt_len": 128,
+        "tokens": 256,
+        "warmup": 16,
+        "median_ms": 3.2606665627099574,
+        "p10_ms": 3.200229548383504,
+        "p90_ms": 3.385396033991128,
+        "tokens_per_s": 306.68575911328224,
+        "peak_mem_gb": 0.398427996,
+        "effective_gb_per_s": 115.21060273264622
+      }
+    }
+  }
+}

@@ -496,6 +496,31 @@ def model_step(cfg: Config, p: dict, token: mx.array, cache: Cache, prec: Precis
 step = model_step
 
 
+def compile_step(cfg: Config, p: dict, prec: Precision = FP32, quant: QuantConfig | None = None,
+                 logits: bool = True):
+    """An mx.compile'd decode step with the same contract as `step` (phase "step"):
+    fn(token (B,), cache) -> (final_hidden, logits | None, new cache).
+
+    The params, precision and quant config are fixed at compile time (captured as constants).
+    mx.compile traces arrays, lists and tuples, not dataclasses, so the cache crosses the boundary
+    flattened (4 arrays per layer). Quant hooks must be mx ops (no host round trips). Same math as
+    `step`; compilation may fuse elementwise kernels (tests/test_mlx.py checks it against step)."""
+    nf = len(STATE_FIELDS)
+
+    def flat_step(token, *arrays):
+        cache = tuple(LayerState(*arrays[nf * i:nf * (i + 1)]) for i in range(cfg.n_layer))
+        fh, lg, new = model_step(cfg, p, token, cache, prec, quant, "step", None, logits)
+        return (fh, lg if logits else mx.zeros((0,)), *[a for st in new for a in st.arrays()])
+
+    compiled = mx.compile(flat_step)
+
+    def fn(token: mx.array, cache: Cache):
+        fh, lg, *arrays = compiled(token, *[a for st in cache for a in st.arrays()])
+        new = tuple(LayerState(*arrays[nf * i:nf * (i + 1)]) for i in range(cfg.n_layer))
+        return fh, (lg if logits else None), new
+    return fn
+
+
 # --------------------------------------------------------------------------------------
 # Prefill, path 1: loop over steps
 # --------------------------------------------------------------------------------------

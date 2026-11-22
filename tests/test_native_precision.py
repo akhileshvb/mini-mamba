@@ -176,3 +176,25 @@ def test_forward_len(mode, floor, L):
     n32, nn = _nll(cfg, p32, M.FP32, f32, ids), _nll(cfg, p, prec, fn, ids)
     check(f"[{prec.name} vs fp32] len{L} nll", "maxabs", max_abs(f64(nn), f64(n32)), 2 * s * floor["abs"])
     info(f"[{prec.name} vs fp32] len{L} mean nll diff", "abs", float(abs(nn.mean() - n32.mean())))
+
+
+def test_compiled_decode(mode, floor):
+    """M.compile_step in the native mode: 64 decode steps (golden ids) vs the eager fp32 model,
+    same tolerance as the eager native step (test_decode_64_steps logits). Compiled and eager
+    native steps are bit-identical from the same cache; over many steps they drift apart at bf16
+    noise level (fused fp32 elementwise kernels differ at ~1e-7, then roundings flip), so the
+    check is distance to fp32, not to the eager native run."""
+    cfg, p32, p, prec, s = mode
+    ids = mx.array(np.load(GOLDEN / "decode_trimmed.npz")["all_ids"])
+    _, _, c32 = M.forward_chunked(cfg, p32, ids[:, :N_PROMPT])
+    _, _, cn = M.forward_chunked(cfg, p, ids[:, :N_PROMPT], prec=prec)
+    cs = M.compile_step(cfg, p, prec)
+    L32, Ln = [], []
+    for t in range(N_STEPS):
+        _, a, c32 = M.step(cfg, p32, ids[:, N_PROMPT + t], c32)
+        _, b, cn = cs(ids[:, N_PROMPT + t], cn)
+        L32.append(a)
+        Ln.append(b)
+    L32, Ln = mx.concatenate(L32), mx.concatenate(Ln)
+    check(f"[{prec.name} compiled vs fp32] decode logits", "relRMS", rr(Ln, L32), s * floor["rel"])
+    check(f"[{prec.name} compiled vs fp32] decode logits", "maxabs", max_abs(f64(Ln), f64(L32)), s * floor["abs"])
