@@ -207,9 +207,10 @@ def nll_per_position(cfg, p, final_hidden, ids, chunk=256):
     return np.array(r, dtype=np.float64)
 
 
-def eval_nll(cfg, p, ids, quant=None, cache=None):
+def eval_nll(cfg, p, ids, quant=None, cache=None, prec=None):
     mx, M = _mx()
-    fh, _, cache = M.forward_chunked(cfg, p, mx.array(ids), cache=cache, quant=quant, logits=False)
+    prec = M.FP32 if prec is None else prec
+    fh, _, cache = M.forward_chunked(cfg, p, mx.array(ids), cache=cache, quant=quant, prec=prec, logits=False)
     return nll_per_position(cfg, p, fh, mx.array(ids)), cache
 
 
@@ -292,11 +293,11 @@ def main_offset(args):
 
 # ---- (b) b-bit fake quantization of the angles / dd_dt slices ---------------------------
 
-def calib_absmax(cfg, p, calib, slices):
+def calib_absmax(cfg, p, calib, slices, prec=None):
     """Per-layer absmax of each in_proj slice over the calibration windows."""
     mx, M = _mx()
     rec = {}
-    M.forward_chunked(cfg, p, mx.array(calib), record=rec, logits=False)
+    M.forward_chunked(cfg, p, mx.array(calib), prec=M.FP32 if prec is None else prec, record=rec, logits=False)
     bounds = np.cumsum([0] + cfg.split_sizes)
     idx = {n: i for i, n in enumerate(M.IN_PROJ_SLICES)}
     out = {}
@@ -318,12 +319,14 @@ def uniform_fq(absmax: float, bits: int, mode: str):
 
 
 def main_quant(args):
+    """Quantization experiment: fp32 with wrap_angles on (eval/common.py QUANT_PREC)."""
     mx, M = _mx()
+    from eval.common import QUANT_PREC
     cfg, p = M.load_model()
     calib, ev = text_windows()
     slices, bits_list, modes = ("angles", "dd_dt"), (8, 6, 4, 3), ("rtn", "floor")
-    amax = calib_absmax(cfg, p, calib, slices)
-    base, _ = eval_nll(cfg, p, ev)
+    amax = calib_absmax(cfg, p, calib, slices, prec=QUANT_PREC)
+    base, _ = eval_nll(cfg, p, ev, prec=QUANT_PREC)
     print(f"baseline mean NLL {base.mean():.4f} nats over {ev.shape[0]} x {ev.shape[1] - 1} tokens")
     res, curves = {}, {}
     for s in slices:
@@ -331,7 +334,7 @@ def main_quant(args):
             for mode in modes:
                 q = M.QuantConfig(rules=[(f"backbone.layers.{i}.mixer.in_proj.{s}", uniform_fq(amax[(i, s)], bits, mode))
                                          for i in range(cfg.n_layer)])
-                nll, _ = eval_nll(cfg, p, ev, quant=q)
+                nll, _ = eval_nll(cfg, p, ev, quant=q, prec=QUANT_PREC)
                 d = (nll - base).mean(0)                                    # mean over windows, per position
                 curves[(s, bits, mode)] = d
                 thirds = [float(d[a:b].mean()) for a, b in ((32, 712), (712, 1392), (1392, len(d)))]
@@ -359,7 +362,7 @@ def main_quant(args):
     axes[-1].set_xlabel("token position (teacher-forced real text)", color=INK2, fontsize=10)
     fig.subplots_adjust(hspace=0.3)
     _save(fig, args.out / "angle_quant.png")
-    _write_json(args.out / "angle_quant.json", {"baseline_mean_nll": float(base.mean()), "absmax": {f"L{i}/{s}": v for (i, s), v in amax.items()}, "results": res})
+    _write_json(args.out / "angle_quant.json", {"precision": QUANT_PREC.name, "baseline_mean_nll": float(base.mean()), "absmax": {f"L{i}/{s}": v for (i, s), v in amax.items()}, "results": res})
 
 
 # ---- (c) per-head rotation-rate error vs retention timescale -----------------------------
