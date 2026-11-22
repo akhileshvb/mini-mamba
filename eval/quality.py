@@ -58,6 +58,7 @@ def _nll(cfg, p, prec, wins, batch: int) -> np.ndarray:
 
 
 def main_ppl(args):
+    mx.set_cache_limit(2 * 2**30)
     bos = tokenizer().bos_token_id
     w2048, w4096 = _windows_all(2048, bos), _windows_all(4096, bos)
     results, bins = {}, []
@@ -66,8 +67,8 @@ def main_ppl(args):
             prec = M.PRECISIONS[pname]
             cfg, p = M.load_model(f"weights/{model}-mlx", prec=prec)
             t0 = time.time()
-            n2 = _nll(cfg, p, prec, w2048, 8)
-            n4 = _nll(cfg, p, prec, w4096, 4)
+            n2 = _nll(cfg, p, prec, w2048, 2)     # small batches: MIMO's rank-expanded intermediates
+            n4 = _nll(cfg, p, prec, w4096, 1)     # at batch 8 x 2048 swap on a 24 GB machine
             key = f"{model}/{pname}"
             pos = n4.mean(0)                                     # (4095,) position t predicts token t+1
             edges = list(range(0, 4096, 256))
@@ -197,6 +198,7 @@ def make_lm(model: str, prec_name: str):
 
 def main_zeroshot(args):
     import lm_eval
+    mx.set_cache_limit(2 * 2**30)
     for model in args.models:
         t0 = time.time()
         lm = make_lm(model, args.precision)
