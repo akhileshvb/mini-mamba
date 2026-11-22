@@ -1,0 +1,13 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Model weights (download with: hf download state-spaces/mamba3-siso-187m --local-dir weights/siso-187m)
+weights/
+
+# Golden archive is redundant with the unzipped files
+tests/golden/**/*.zip
+
+.DS_Store
