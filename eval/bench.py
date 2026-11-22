@@ -1,6 +1,6 @@
 """Baseline latency / memory benchmark for the MLX model. Nothing is optimized yet.
 
-    python -m eval.bench [--weights weights/siso-187m-mlx] [--out results/]
+    python -m eval.bench [--models siso-187m mimo-187m] [--precisions native_bf16 ...] [--out results/]
 
 Measures, per precision policy:
   * prefill latency (forward_chunked(logits="last")) at L = 128, 1024, 4096: the model computes
@@ -14,7 +14,10 @@ Measures, per precision policy:
     the same bytes: not counted twice in the total. Per decode token, the full matrix is read once,
     by lm_head (the embedding gather reads one row). "decode bytes/token" = everything except
     that one gathered row; effective bandwidth = decode bytes/token / median latency.
-Policies: native_bf16 (the default baseline), fp32, native_fp16. cuda_bf16 is fp32 compute plus
+  * analytic FLOPs per decode token (2 per multiply-add): Linears (in_proj, out_proj, MLP, lm_head)
+    and the SSM core (state update + readout + MIMO projections), to compare SISO with MIMO.
+Models: weights/<model>-mlx for each --models entry. Policies: native_bf16 (the default baseline),
+fp32, native_fp16. cuda_bf16 is fp32 compute plus
 emulated rounding, so it measures emulation overhead, not bf16 speed (opt in with --precisions).
 """
 
@@ -85,6 +88,20 @@ def weight_bytes(p: dict) -> dict:
                     "embedding row for the gather."}
 
 
+def decode_flops(cfg) -> dict:
+    """FLOPs per decode token (2 per multiply-add), from the shapes. The SSM core per layer and head,
+    with R ranks (SISO R = 1): two sums of R outer products P x N (current and previous token) and the
+    state decay, R readouts S·q_r (P x N each), R-fold x/z/out projections and gates (O(R·P))."""
+    H, P, N, R, D = cfg.nheads, cfg.headdim, cfg.d_state, cfg.mimo_rank, cfg.d_model
+    d_in_proj = sum(cfg.split_sizes)
+    hidden = (cfg.d_intermediate + 127) // 128 * 128          # GatedMLP multiple_of=128 (mlp.py:23)
+    lin_per_layer = 2 * D * (d_in_proj + cfg.d_inner + 2 * hidden) + 2 * hidden * D
+    linear = cfg.n_layer * lin_per_layer + 2 * D * cfg.vocab_size
+    core_per_head = 2 * (2 * R * P * N) + P * N + 2 * R * P * N + 8 * R * P
+    core = cfg.n_layer * H * core_per_head
+    return {"linear": linear, "ssm_core": core, "total": linear + core}
+
+
 def bench_prefill(cfg, p, prec, L, loop=False, reps=N_PREFILL_REPS) -> dict:
     ids = mx.array(np.random.default_rng(L).integers(0, cfg.vocab_size, (1, L)))
     _prefill_last_logits(cfg, p, ids, prec, loop)  # warmup
@@ -121,39 +138,45 @@ def bench_decode(cfg, p, prec, prompt_len=128) -> dict:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--weights", default="weights/siso-187m-mlx")
+    ap.add_argument("--models", nargs="+", default=["siso-187m"])
     ap.add_argument("--out", type=Path, default=Path("results"))
     ap.add_argument("--precisions", nargs="+", default=["native_bf16", "fp32", "native_fp16"])
     args = ap.parse_args()
 
     report = {"system": system_info(), "baseline": args.precisions[0],
               "timestamp": datetime.now().isoformat(timespec="seconds"), "results": {}}
-    for name in args.precisions:
-        prec = M.PRECISIONS[name]
-        # Load each policy on its own so nothing else is resident during its measurements.
-        p = None
-        mx.clear_cache()
-        cfg, p = M.load_model(args.weights, prec=prec)
-        mx.clear_cache()
-        wb = weight_bytes(p)
-        r = {"weight_bytes": wb}
-        r["prefill"] = [bench_prefill(cfg, p, prec, L) for L in PREFILL_LENS]
-        r["prefill"].append(bench_prefill(cfg, p, prec, 128, loop=True, reps=3))
-        r["decode"] = bench_decode(cfg, p, prec)
-        r["decode"]["effective_gb_per_s"] = wb["decode_bytes_per_token"] / (r["decode"]["median_ms"] / 1e3) / 1e9
-        report["results"][name] = r
-        print(f"[{name}] weights: " + ", ".join(f"{k} {v / 1e6:.1f} MB" for k, v in wb.items() if k != "note"))
-        for row in r["prefill"]:
-            print(f"[{name}] prefill {row['path']:7s} L={row['L']:5d}: {row['median_s']*1e3:8.1f} ms "
-                  f"({row['tokens_per_s']:8.0f} tok/s), peak {row['peak_mem_gb']:.2f} GB")
-        d = r["decode"]
-        print(f"[{name}] decode: median {d['median_ms']:.2f} ms/token (p10 {d['p10_ms']:.2f}, p90 {d['p90_ms']:.2f}) "
-              f"= {d['tokens_per_s']:.1f} tok/s, ~{d['effective_gb_per_s']:.0f} GB/s weights, peak {d['peak_mem_gb']:.2f} GB")
-
+    for model in args.models:
+        for name in args.precisions:
+            run_one(report, model, name)
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out / f"bench_{datetime.now():%Y%m%d_%H%M%S}.json"
     out.write_text(json.dumps(report, indent=2))
     print(f"wrote {out}")
+
+
+def run_one(report: dict, model: str, prec_name: str) -> None:
+    prec = M.PRECISIONS[prec_name]
+    name = f"{model}/{prec_name}"
+    # Load each (model, policy) on its own so nothing else is resident during its measurements.
+    mx.clear_cache()
+    cfg, p = M.load_model(f"weights/{model}-mlx", prec=prec)
+    mx.clear_cache()
+    wb = weight_bytes(p)
+    r = {"weight_bytes": wb, "decode_flops": decode_flops(cfg)}
+    r["prefill"] = [bench_prefill(cfg, p, prec, L) for L in PREFILL_LENS]
+    r["prefill"].append(bench_prefill(cfg, p, prec, 128, loop=True, reps=3))
+    r["decode"] = bench_decode(cfg, p, prec)
+    r["decode"]["effective_gb_per_s"] = wb["decode_bytes_per_token"] / (r["decode"]["median_ms"] / 1e3) / 1e9
+    report["results"][name] = r
+    print(f"[{name}] weights: " + ", ".join(f"{k} {v / 1e6:.1f} MB" for k, v in wb.items() if k != "note"))
+    for row in r["prefill"]:
+        print(f"[{name}] prefill {row['path']:7s} L={row['L']:5d}: {row['median_s']*1e3:8.1f} ms "
+              f"({row['tokens_per_s']:8.0f} tok/s), peak {row['peak_mem_gb']:.2f} GB")
+    d = r["decode"]
+    print(f"[{name}] decode: median {d['median_ms']:.2f} ms/token (p10 {d['p10_ms']:.2f}, p90 {d['p90_ms']:.2f}) "
+          f"= {d['tokens_per_s']:.1f} tok/s, ~{d['effective_gb_per_s']:.0f} GB/s weights, peak {d['peak_mem_gb']:.2f} GB")
+    fl = r["decode_flops"]
+    print(f"[{name}] decode FLOPs/token: linear {fl['linear'] / 1e6:.1f} M, ssm core {fl['ssm_core'] / 1e6:.1f} M")
 
 
 if __name__ == "__main__":

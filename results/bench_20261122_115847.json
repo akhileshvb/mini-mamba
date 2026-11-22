@@ -1,0 +1,145 @@
+{
+  "system": {
+    "chip": "Apple M4 Pro",
+    "macos": "26.6.2",
+    "memory_gb": 24.0,
+    "mlx": "0.32.4",
+    "device": "Device(gpu, 0)",
+    "git_commit": "2c834a1",
+    "python": "3.13.15"
+  },
+  "baseline": "native_bf16",
+  "timestamp": "2026-11-22T11:58:29",
+  "results": {
+    "siso-187m/native_bf16": {
+      "weight_bytes": {
+        "embedding (= tied lm_head)": 197001216,
+        "ssm_mixers": 91879680,
+        "mlps": 84934656,
+        "norms": 76800,
+        "total": 373892352,
+        "decode_bytes_per_token": 373893888,
+        "note": "lm_head is tied to the embedding (same bytes, counted once in total). Per decode token: all of mixers+mlps+norms, the full matrix once for lm_head, plus one embedding row for the gather."
+      },
+      "decode_flops": {
+        "linear": 373506048,
+        "ssm_core": 16662528,
+        "total": 390168576
+      },
+      "prefill": [
+        {
+          "path": "chunked",
+          "L": 128,
+          "median_s": 0.012662625056691468,
+          "min_s": 0.012583542033098638,
+          "tokens_per_s": 10108.488518528737,
+          "peak_mem_gb": 0.548943816,
+          "reps": 5
+        },
+        {
+          "path": "chunked",
+          "L": 1024,
+          "median_s": 0.0777071249904111,
+          "min_s": 0.07676841598004103,
+          "tokens_per_s": 13177.684802086804,
+          "peak_mem_gb": 1.11947552,
+          "reps": 5
+        },
+        {
+          "path": "chunked",
+          "L": 4096,
+          "median_s": 0.3317560839932412,
+          "min_s": 0.3284675410250202,
+          "tokens_per_s": 12346.420149097996,
+          "peak_mem_gb": 2.759209,
+          "reps": 5
+        },
+        {
+          "path": "loop",
+          "L": 128,
+          "median_s": 0.6296369580086321,
+          "min_s": 0.5757155839819461,
+          "tokens_per_s": 203.29175149570108,
+          "peak_mem_gb": 0.392887608,
+          "reps": 3
+        }
+      ],
+      "decode": {
+        "prompt_len": 128,
+        "tokens": 256,
+        "warmup": 16,
+        "median_ms": 4.9531880067661405,
+        "p10_ms": 4.802604031283408,
+        "p90_ms": 5.240250495262444,
+        "tokens_per_s": 201.8901763135142,
+        "peak_mem_gb": 0.419916736,
+        "effective_gb_per_s": 75.48550297086533
+      }
+    },
+    "mimo-187m/native_bf16": {
+      "weight_bytes": {
+        "embedding (= tied lm_head)": 197001216,
+        "ssm_mixers": 107804928,
+        "mlps": 70778880,
+        "norms": 76800,
+        "total": 375661824,
+        "decode_bytes_per_token": 375663360,
+        "note": "lm_head is tied to the embedding (same bytes, counted once in total). Per decode token: all of mixers+mlps+norms, the full matrix once for lm_head, plus one embedding row for the gather."
+      },
+      "decode_flops": {
+        "linear": 373506048,
+        "ssm_core": 59572224,
+        "total": 433078272
+      },
+      "prefill": [
+        {
+          "path": "chunked",
+          "L": 128,
+          "median_s": 0.029403708060272038,
+          "min_s": 0.029307833989150822,
+          "tokens_per_s": 4353.1924523813195,
+          "peak_mem_gb": 0.797964944,
+          "reps": 5
+        },
+        {
+          "path": "chunked",
+          "L": 1024,
+          "median_s": 0.22207062505185604,
+          "min_s": 0.2193072090158239,
+          "tokens_per_s": 4611.145664857224,
+          "peak_mem_gb": 2.734081656,
+          "reps": 5
+        },
+        {
+          "path": "chunked",
+          "L": 4096,
+          "median_s": 0.8998929159715772,
+          "min_s": 0.8954270000103861,
+          "tokens_per_s": 4551.6526770051505,
+          "peak_mem_gb": 8.366781368,
+          "reps": 5
+        },
+        {
+          "path": "loop",
+          "L": 128,
+          "median_s": 0.6507496669655666,
+          "min_s": 0.6410282499855384,
+          "tokens_per_s": 196.69622052495484,
+          "peak_mem_gb": 0.397323584,
+          "reps": 3
+        }
+      ],
+      "decode": {
+        "prompt_len": 128,
+        "tokens": 256,
+        "warmup": 16,
+        "median_ms": 6.294125516433269,
+        "p10_ms": 5.5420000571757555,
+        "p90_ms": 7.974645996000618,
+        "tokens_per_s": 158.87830603141137,
+        "peak_mem_gb": 0.477264608,
+        "effective_gb_per_s": 59.684758274868265
+      }
+    }
+  }
+}
