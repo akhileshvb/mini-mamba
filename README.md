@@ -9,6 +9,7 @@ against the official CUDA implementation.
 uv venv .venv --python 3.13          # or: python3 -m venv .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/hf download state-spaces/mamba3-siso-187m --local-dir weights/siso-187m
+.venv/bin/python -m mamba3.convert                # -> weights/siso-187m-mlx
 .venv/bin/python scripts/inspect_checkpoint.py   # print keys/shapes, cross-check modules.txt
 ```
 
@@ -17,6 +18,12 @@ Golden files are stored with Git LFS (`brew install git-lfs && git lfs install`)
 ## Layout
 
 - `mamba3/reference_torch.py` — slow, explicit, fp32, token-by-token PyTorch CPU reference.
+- `mamba3/model.py` — the MLX port: `step` (decode), `forward_loop` / `forward_chunked` (prefill),
+  `Precision` (`fp32`, `cuda_bf16`), `QuantConfig` fake-quant hook points. Weights via
+  `python -m mamba3.convert` → `weights/siso-187m-mlx/`.
+- `eval/bench.py` (latency/memory baseline), `eval/angle_drift.py` (fp32 vs bf16 angle drift) → `results/`.
+- Tests: `pytest tests/` — `test_reference_torch.py` and `test_mlx.py` share the golden checks in
+  `tests/_golden_suite.py`.
 - `third_party/mamba_ref/` — verbatim copies of the upstream `mamba_ssm` sources we port from.
 - `docs/mamba3_math.md` — the per-token update, with line citations into those copies.
 - `tests/golden/siso-187m/` — reference outputs from the official CUDA code.
