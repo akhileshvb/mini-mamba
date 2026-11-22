@@ -20,3 +20,5 @@ the source of truth for the math. Not imported by our code (most need CUDA/Trito
 | `mamba_ssm/ops/triton/mamba3/mamba3_siso_{combined,fwd}.py`, `utils.py` | Prefill: chunked SISO kernel |
 | `mamba_ssm/utils/hf.py` | Checkpoint loading (note: `load_state_dict_hf` returns before its dtype conversion) |
 | `tests/ops/triton/test_mamba3_siso.py` | Upstream pure-PyTorch refs `mamba3_siso_step_ref` / `mamba3_siso_fwd_ref` |
+| `mamba_ssm/ops/tilelang/mamba3/mamba3_mimo.py`, `mamba3_mimo_fwd.py` | MIMO prefill: autograd wrapper (final angle/k/v states) and the TileLang forward kernel (rank folding, rotation pairing, bf16 operands) |
+| `tests/ops/tilelang/test_mamba3_mimo.py` | Upstream MIMO kernel tests and PyTorch references |
