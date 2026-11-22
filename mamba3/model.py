@@ -413,3 +413,127 @@ def forward_loop(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | None 
     if record is not None:
         _stack_record(per_tok, record)
     return mx.stack(hiddens, axis=1), (mx.stack(all_logits, axis=1) if logits else None), cache
+
+
+# --------------------------------------------------------------------------------------
+# Prefill, path 2: chunked parallel scan
+# --------------------------------------------------------------------------------------
+
+def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
+                  prec: Precision = FP32, quant: QuantConfig | None = None, phase: str = "prefill",
+                  record: dict | None = None, chunk_size: int = 64) -> tuple[mx.array, LayerState]:
+    """The mixer over a whole sequence u: (B, L, d_model), starting from state `st`.
+
+    Same math as L calls of mixer_step(phase="prefill"), reorganized (docs/mamba3_math.md §5).
+    The term β_{t+1} x_t⊗k_t that token t+1 adds is α_{t+1}·(1-trap_{t+1})dt_{t+1} x_t⊗k_t, so
+    fold it into step t:
+
+        S'_t = α_t S'_{t-1} + scale_t x_t⊗k_t,    scale_t = γ_t + σ_t,   σ_t = (1-trap_{t+1}) dt_{t+1}
+        S_t  = S'_t - σ_t x_t⊗k_t                 (σ_{L-1} = 0: there is no next token yet)
+        y_t  = S_t q_t + D x_t = S'_t q_t - σ_t (q_t·k_t) x_t + D x_t
+
+    S' is a plain linear recurrence. Within a chunk it is a masked, decay-weighted attention
+    exp(cs_t - cs_s)·scale_s·(q_t·k_s), plus the carried state; cs = cumsum(A·dt) within the chunk.
+    The cached (k, v) from before the prefill enter through S'_{-1} = S_{-1} + σ_{-1} v⊗k, with
+    σ_{-1} = (1-trap_0) dt_0. (Same decomposition as the upstream mamba3_siso_fwd_ref,
+    tests/ops/triton/test_mamba3_siso.py:249-320.)
+    """
+    assert phase == "prefill"
+    Bsz, L, _ = u.shape
+    H, P, N, G, R = cfg.nheads, cfg.headdim, cfg.d_state, cfg.ngroups, cfg.mimo_rank
+    assert R == 1, "SISO only"
+    w = lambda name: p[f"{prefix}.{name}"]  # noqa: E731
+
+    # §1-§3: identical per-token math, vectorized over L
+    zxbc = _bf16(u @ w("in_proj.weight").T, prec.act)
+    _rec(record, f"{prefix}.in_proj.out0", zxbc)
+    parts = split_in_proj(cfg, zxbc)
+    z, x, B, C, dd_dt, dd_A, trap_raw, ang_raw = (
+        fq(quant, f"{prefix}.in_proj.{name}", t) for name, t in zip(IN_PROJ_SLICES, parts))
+    z = z.reshape(Bsz, L, H, P)
+    x = x.reshape(Bsz, L, H, P)
+    B = B.reshape(Bsz, L, R, G, N)
+    C = C.reshape(Bsz, L, R, G, N)
+    A = mx.minimum(-heavy_tail_activation(dd_A), -cfg.A_floor)        # (B, L, H)
+    dt = softplus(dd_dt + w("dt_bias"))                                # (B, L, H)
+    trap = mx.sigmoid(trap_raw)                                        # (B, L, H), fp32 as in the chunked kernel
+    _rec(record, f"{prefix}.B_norm.in0", B)
+    _rec(record, f"{prefix}.C_norm.in0", C)
+    B = _bf16(rms_norm(B, w("B_norm.weight"), cfg.bc_norm_eps), prec.act)
+    C = _bf16(rms_norm(C, w("C_norm.weight"), cfg.bc_norm_eps), prec.act)
+    _rec(record, f"{prefix}.B_norm.out0", B)
+    _rec(record, f"{prefix}.C_norm.out0", C)
+    B = mx.repeat(B, H // G, axis=3)                                   # (B, L, R, H, N)
+    C = mx.repeat(C, H // G, axis=3)
+    k = B + w("B_bias").transpose(1, 0, 2)
+    q = C + w("C_bias").transpose(1, 0, 2)
+
+    # §4: cumulative angle at every position, rotate
+    inc = math.pi * mx.tanh(ang_raw)[:, :, None, :] * dt[..., None]   # (B, L, H, S)
+    angles = st.angle[:, None] + mx.cumsum(inc, axis=1)
+    k = rotate_pairwise(k, angles[:, :, None])[:, :, 0]               # (B, L, H, N)
+    q = rotate_pairwise(q, angles[:, :, None])[:, :, 0]
+
+    # §5: heads-first layout for the scan
+    qh, kh, xh = (t.transpose(0, 2, 1, 3) for t in (q, k, x))         # (B, H, L, ·)
+    a = (A * dt).transpose(0, 2, 1)                                    # (B, H, L) log-decay
+    dt_h, trap_h = dt.transpose(0, 2, 1), trap.transpose(0, 2, 1)
+    gamma = trap_h * dt_h
+    sigma = mx.concatenate([((1 - trap_h) * dt_h)[..., 1:], mx.zeros((Bsz, H, 1), F32)], axis=-1)
+    scale = gamma + sigma
+    sigma_init = ((1 - trap_h) * dt_h)[..., 0]                          # (B, H)
+    S = st.ssm + sigma_init[..., None, None] * (st.v[..., :, None] * st.k[:, 0][..., None, :])
+
+    ys = []
+    for c0 in range(0, L, chunk_size):
+        sl = slice(c0, min(c0 + chunk_size, L))
+        qc, kc, xc = qh[:, :, sl], kh[:, :, sl], xh[:, :, sl]
+        cs = mx.cumsum(a[:, :, sl], axis=-1)                           # (B, H, Lc)
+        Lc = cs.shape[-1]
+        causal = mx.tril(mx.ones((Lc, Lc), dtype=mx.bool_))
+        seg = mx.where(causal, cs[..., :, None] - cs[..., None, :], -mx.inf)
+        M = (qc @ kc.swapaxes(-1, -2)) * mx.exp(seg) * scale[:, :, sl][..., None, :]
+        yc = M @ xc                                                    # intra-chunk
+        yc = yc + mx.exp(cs)[..., None] * (qc @ S.swapaxes(-1, -2))    # carried state
+        yc = yc - (sigma[:, :, sl] * mx.sum(qc * kc, axis=-1))[..., None] * xc   # diagonal correction
+        ys.append(yc)
+        w_s = mx.exp(cs[..., -1:] - cs) * scale[:, :, sl]              # weight of each token at chunk end
+        S = mx.exp(cs[..., -1])[..., None, None] * S + (xc * w_s[..., None]).swapaxes(-1, -2) @ kc
+
+    # §6-§7
+    y = mx.concatenate(ys, axis=2).transpose(0, 2, 1, 3)               # (B, L, H, P)
+    y = y + w("D")[:, None] * x
+    y = _bf16(y * silu(z), prec.act).reshape(Bsz, L, H * P)
+    _rec(record, f"{prefix}.out_proj.in0", y)
+    out = _bf16(y @ w("out_proj.weight").T, prec.act)
+    _rec(record, f"{prefix}.out_proj.out0", out)
+
+    # σ_{L-1} = 0, so S'_{L-1} = S_{L-1}. Raw state; the caller writes it (finish_prefill).
+    new = LayerState(angle=angles[:, -1], ssm=S, k=k[:, -1][:, None], v=x[:, -1])
+    return out, new
+
+
+def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | None = None,
+                    prec: Precision = FP32, quant: QuantConfig | None = None,
+                    record: dict | None = None, logits: bool = True, chunk_size: int = 64):
+    """Prefill with the chunked scan, layer by layer over the whole sequence. input_ids: (B, L).
+
+    Returns (final_hidden (B, L, D), logits (B, L, V) | None, cache). Same contract as forward_loop.
+    """
+    Bsz, L = input_ids.shape
+    cache = init_cache(cfg, Bsz) if cache is None else cache
+    per_call = {} if record is not None else None
+    mixer = lambda *a: mixer_chunked(*a, chunk_size=chunk_size)  # noqa: E731
+    h = p["backbone.embedding.weight"][input_ids]
+    _rec(per_call, "backbone.embedding.out0", h)
+    res, new_cache = None, []
+    for i in range(cfg.n_layer):
+        h, res, st = block_step(cfg, p, i, h, res, cache[i], prec, quant, "prefill", per_call, mixer)
+        new_cache.append(st)
+    final_hidden, out = lm_head(cfg, p, h, res, prec, per_call, logits)
+    if record is not None:
+        record.update({name: vals[0] for name, vals in per_call.items()})
+    return final_hidden, out, finish_prefill(cfg, tuple(new_cache), prec, quant)
+
+
+forward = forward_chunked
