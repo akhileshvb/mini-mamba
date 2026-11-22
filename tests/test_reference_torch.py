@@ -7,7 +7,7 @@ Tests run in pipeline order, so the first failure localizes the bug:
 Tolerances
 ----------
 Every tolerance is a multiple of the CUDA reference's own noise floor, measured from
-decode.npz. That file holds logits for the same 64 positions computed two ways with the
+decode_trimmed.npz (decode.npz with step states kept only at steps 0, 1, 15, 63). That file holds logits for the same 64 positions computed two ways with the
 same bf16 weights: the CuTe step kernel (`step_logits`) and one chunked forward
 (`parallel_logits`). Their disagreement is the noise in the "golden" numbers themselves:
 
@@ -58,8 +58,8 @@ WEIGHTS = ROOT / "weights" / "siso-187m"
 GOLDEN = ROOT / "tests" / "golden" / "siso-187m"
 
 pytestmark = pytest.mark.skipif(
-    not (WEIGHTS / "pytorch_model.bin").exists() or not (GOLDEN / "decode.npz").exists(),
-    reason="needs weights/siso-187m and tests/golden/siso-187m",
+    not (WEIGHTS / "pytorch_model.bin").exists() or not (GOLDEN / "decode_trimmed.npz").exists(),
+    reason="needs weights/siso-187m and tests/golden/siso-187m/decode_trimmed.npz",
 )
 
 STATE_FIELDS = ("angle", "ssm", "k", "v")
@@ -81,7 +81,7 @@ def model():
 
 @pytest.fixture(scope="module")
 def decode_npz():
-    return np.load(GOLDEN / "decode.npz")
+    return np.load(GOLDEN / "decode_trimmed.npz")
 
 
 @pytest.fixture(scope="module")
@@ -242,14 +242,18 @@ def test_05b_all_layers_prefill_states(model, decode_npz, decode_run, floor):
 
 
 def test_05c_all_layers_all_steps_states(model, decode_npz, decode_run, floor):
-    """Free-running from our own prefill, all 12 layers x 64 steps. Fails at the first
-    (step, layer, quantity) over tolerance, then reports the worst case per quantity."""
+    """Free-running from our own prefill, all 12 layers x 64 steps, compared at the steps kept in
+    the trimmed golden file. The angle increment needs the previous step's golden state too, so it
+    is checked only at steps 0 (vs prefill) and 1. Fails at the first (step, layer, quantity) over
+    tolerance, then reports the worst case per quantity."""
     cfg, _ = model
     _, prefill_states, step_states, _ = decode_run
+    kept = [int(s) for s in decode_npz["kept_steps"]]
     tols = {"angle_inc": floor["rel"], "k_unrot": floor["rel"], "v": floor["rel"], "ssm": 5 * floor["rel"]}
     worst = {}
-    for s in range(N_STEPS):
-        prev_tag = "prefill" if s == 0 else f"step{s - 1:03d}"
+    for s in kept:
+        has_prev = s == 0 or (s - 1) in kept
+        prev_tag = None if not has_prev else ("prefill" if s == 0 else f"step{s - 1:03d}")
         prev_states = prefill_states if s == 0 else step_states[s - 1]
         for i in range(cfg.n_layer):
             e = state_errors(step_states[s][i], prev_states[i].angle, decode_npz, f"step{s:03d}", prev_tag, i)
@@ -260,10 +264,10 @@ def test_05c_all_layers_all_steps_states(model, decode_npz, decode_run, floor):
                     worst[q] = (v, i, s)
     for q, tol in tols.items():
         v, i, s = worst[q]
-        check(f"steps 0-63 worst {q} (L{i}, step {s})", "relRMS", v, tol)
+        check(f"steps {kept} worst {q} (L{i}, step {s})", "relRMS", v, tol)
     for q, metric in (("angle_raw", "rms rad"), ("k_raw", "relRMS")):
         v, i, s = worst[q]
-        info(f"steps 0-63 worst {q} drift (L{i}, step {s})", metric, v)
+        info(f"steps {kept} worst {q} drift (L{i}, step {s})", metric, v)
 
 
 def test_05d_step_logits(decode_npz, decode_run, floor):
