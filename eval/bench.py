@@ -3,15 +3,19 @@
     python -m eval.bench [--weights weights/siso-187m-mlx] [--out results/]
 
 Measures, per precision policy:
-  * prefill latency (forward_chunked) at L = 128, 1024, 4096. lm_head is applied to the last
-    position only, as a prefill needs; full (L, vocab) fp32 logits at 4096 would be 2.1 GB.
-    Median of N_PREFILL_REPS after one warmup run.
+  * prefill latency (forward_chunked(logits="last")) at L = 128, 1024, 4096: the model computes
+    logits for the last position only, as a prefill needs (full (L, vocab) fp32 logits at 4096
+    would be 2.1 GB). Median of N_PREFILL_REPS after one warmup run.
   * prefill via the step loop (forward_loop) at L = 128, for reference.
   * decode: per-token latency of `step` (greedy argmax fed back, mx.eval every token), median over
     256 tokens after 16 warmup tokens, from a 128-token prefill.
   * peak memory (mx.get_peak_memory, reset before each measurement).
-Note: compute is fp32 under both policies. cuda_bf16 only adds rounding ops, so it measures
-emulation overhead, not bf16 speed.
+  * weight bytes by component, from the stored dtypes. lm_head is tied to the embedding, so it is
+    the same bytes: not counted twice in the total. Per decode token, the full matrix is read once,
+    by lm_head (the embedding gather reads one row). "decode bytes/token" = everything except
+    that one gathered row; effective bandwidth = decode bytes/token / median latency.
+Policies: native_bf16 (the default baseline), fp32, native_fp16. cuda_bf16 is fp32 compute plus
+emulated rounding, so it measures emulation overhead, not bf16 speed (opt in with --precisions).
 """
 
 from __future__ import annotations
@@ -56,10 +60,29 @@ def system_info() -> dict:
 
 def _prefill_last_logits(cfg, p, ids, prec, loop=False):
     fwd = M.forward_loop if loop else M.forward_chunked
-    fh, _, cache = fwd(cfg, p, ids, prec=prec, logits=False)
-    logits = fh[:, -1] @ p["lm_head.weight"].T
+    _, logits, cache = fwd(cfg, p, ids, prec=prec, logits="last")
+    logits = logits[:, -1]
     mx.eval(logits, [st.arrays() for st in cache])
     return logits, cache
+
+
+def weight_bytes(p: dict) -> dict:
+    """Stored bytes per component. lm_head is tied: same array as the embedding, counted once."""
+    assert p["lm_head.weight"] is p["backbone.embedding.weight"]
+    groups = {"embedding (= tied lm_head)": 0, "ssm_mixers": 0, "mlps": 0, "norms": 0}
+    for k, v in p.items():
+        if k == "lm_head.weight":
+            continue
+        g = ("embedding (= tied lm_head)" if k.startswith("backbone.embedding") else
+             "ssm_mixers" if ".mixer." in k else "mlps" if ".mlp." in k else "norms")
+        groups[g] += v.nbytes
+    total = sum(groups.values())
+    emb = p["backbone.embedding.weight"]
+    row = emb.nbytes // emb.shape[0]
+    return {**groups, "total": total, "decode_bytes_per_token": total + row,
+            "note": "lm_head is tied to the embedding (same bytes, counted once in total). Per decode "
+                    "token: all of mixers+mlps+norms, the full matrix once for lm_head, plus one "
+                    "embedding row for the gather."}
 
 
 def bench_prefill(cfg, p, prec, L, loop=False, reps=N_PREFILL_REPS) -> dict:
@@ -100,25 +123,32 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", default="weights/siso-187m-mlx")
     ap.add_argument("--out", type=Path, default=Path("results"))
-    ap.add_argument("--precisions", nargs="+", default=["fp32", "cuda_bf16"])
+    ap.add_argument("--precisions", nargs="+", default=["native_bf16", "fp32", "native_fp16"])
     args = ap.parse_args()
 
-    mx.reset_peak_memory()
-    cfg, p = M.load_model(args.weights)
-    report = {"system": system_info(), "weights_peak_mem_gb": mx.get_peak_memory() / 1e9,
+    report = {"system": system_info(), "baseline": args.precisions[0],
               "timestamp": datetime.now().isoformat(timespec="seconds"), "results": {}}
     for name in args.precisions:
         prec = M.PRECISIONS[name]
-        r = {"prefill": [bench_prefill(cfg, p, prec, L) for L in PREFILL_LENS]}
+        # Load each policy on its own so nothing else is resident during its measurements.
+        p = None
+        mx.clear_cache()
+        cfg, p = M.load_model(args.weights, prec=prec)
+        mx.clear_cache()
+        wb = weight_bytes(p)
+        r = {"weight_bytes": wb}
+        r["prefill"] = [bench_prefill(cfg, p, prec, L) for L in PREFILL_LENS]
         r["prefill"].append(bench_prefill(cfg, p, prec, 128, loop=True, reps=3))
         r["decode"] = bench_decode(cfg, p, prec)
+        r["decode"]["effective_gb_per_s"] = wb["decode_bytes_per_token"] / (r["decode"]["median_ms"] / 1e3) / 1e9
         report["results"][name] = r
+        print(f"[{name}] weights: " + ", ".join(f"{k} {v / 1e6:.1f} MB" for k, v in wb.items() if k != "note"))
         for row in r["prefill"]:
             print(f"[{name}] prefill {row['path']:7s} L={row['L']:5d}: {row['median_s']*1e3:8.1f} ms "
                   f"({row['tokens_per_s']:8.0f} tok/s), peak {row['peak_mem_gb']:.2f} GB")
         d = r["decode"]
         print(f"[{name}] decode: median {d['median_ms']:.2f} ms/token (p10 {d['p10_ms']:.2f}, p90 {d['p90_ms']:.2f}) "
-              f"= {d['tokens_per_s']:.1f} tok/s, peak {d['peak_mem_gb']:.2f} GB")
+              f"= {d['tokens_per_s']:.1f} tok/s, ~{d['effective_gb_per_s']:.0f} GB/s weights, peak {d['peak_mem_gb']:.2f} GB")
 
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out / f"bench_{datetime.now():%Y%m%d_%H%M%S}.json"
