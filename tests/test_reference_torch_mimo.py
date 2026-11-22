@@ -20,12 +20,13 @@ def spec():
 
 
 
-# Open (not covered by the floor decisions): max|Δlogit| over the 64 random-token decode positions is
-# 0.72 vs EPS_ABS 0.31 (EPS_ABS comes from SISO's greedy decode). The relRMS on the same logits
-# passes the random-token floor (3.05e-2 vs 3.28e-2). For comparison, max|Δlogit| of the torch
-# reference vs golden on random-token logits_last32 (32 positions): SISO 0.40-0.47, MIMO 0.43-0.64.
-# A SISO-derived random-token max-abs floor would not cover MIMO (heavier logit tails), so this
-# stays a visible non-strict xfail pending a decision.
-@pytest.mark.xfail(reason="max|Δlogit| on random-token decode: no floor decided (see comment)", strict=False)
-def test_05e_decode_logits_maxabs(backend, decode_npz, decode_run, floor):  # noqa: F811
-    _suite.test_05e_decode_logits_maxabs(backend, decode_npz, decode_run, floor)
+
+# Open: the SISO-derived KL threshold. mean KL(golden || ours) on the 64 random-token decode
+# positions is 9.8e-4 vs the SISO random-token max 6.0e-4 (top-1 agreement 0.984 passes the SISO
+# min 0.969). MIMO's own reference vs golden on its random-token files is 6.9e-4 (len1024),
+# 7.9e-4 (len2048) and 9.6e-4 (len128, whose first 96 ids ARE the decode tokens), vs SISO's
+# 4.1-6.0e-4: in KL terms MIMO's CUDA path sits farther from exact than SISO's (while its relRMS
+# is lower), so the SISO threshold does not transfer. Non-strict xfail pending a decision.
+@pytest.mark.xfail(reason="MIMO random-token KL 9.8e-4 > SISO-derived 6.0e-4 (see comment)", strict=False)
+def test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, spec, request):  # noqa: F811
+    _suite.test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, spec, request)

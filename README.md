@@ -32,6 +32,13 @@ Golden files are stored with Git LFS (`brew install git-lfs && git lfs install`)
 - `eval/bench.py` (latency, memory, weight bytes, decode FLOPs; `--models siso-187m mimo-187m`; baseline `native_bf16`) and `eval/angle_drift.py`
   (`drift`: fp32 vs bf16 angle drift; `offset` / `quant` / `timescale`: does only relative angle error
   matter?) → `results/`.
+- `eval/common.py` — shared by the studies: WikiText-103 windows, per-position NLL/KL, fake quantizers
+  (incl. error feedback), and `QUANT_PREC` (fp32 + `wrap_angles`), the policy of every quantization
+  experiment. `eval/quant_study.py` (`ef`: activation-slice RTN/floor/error-feedback table;
+  `weights`: in_proj angle/dd_dt weight rows; `state`: ssm/angle state on write),
+  `eval/rank_study.py` (MIMO rank contributions and one-rank ablations), `eval/quality.py`
+  (`ppl`: WikiText-103 perplexity and perplexity vs position; `zeroshot`: lm-eval-harness tasks via
+  an MLX wrapper). Decode can be compiled: `M.compile_step`.
 - Tests: `pytest tests/` — `test_reference_torch.py` and `test_mlx.py` share the golden checks in
   `tests/_golden_suite.py`; `test_reference_torch_mimo.py` / `test_mlx_mimo.py` re-run the same
   tests on MIMO (only the `spec` fixture changes; what MIMO changes and why is in the suite docstring).
@@ -56,7 +63,7 @@ Pins (fill in the TODOs):
 | `tilelang` | — (no TileLang JIT on the SISO path, so tvm-ffi does not affect SISO math) | 0.1.8 |
 | `nvidia-cutlass-dsl` | TODO | 4.8.1 |
 | `quack-kernels` | TODO | installed (TODO version) |
-| HF model revision | TODO (local download was `6792c27c00f3bb41506db1066dcd1c51bb0f4b02`) | TODO |
+| HF model revision (our download; the dump should match) | `6792c27c00f3bb41506db1066dcd1c51bb0f4b02` (TODO: confirm the dump used it) | `8fd6e9eb7b795f2e15d7f6353251d0137980c43e` (TODO: confirm the dump used it) |
 | dump script | TODO | same script, TODO commit |
 | seeds for `forward_len*` | TODO | TODO |
 | text prompt (`layers_text`) | TODO | same prompt (27 tokens) |
@@ -111,9 +118,12 @@ Measured with the fp32 torch reference (`python scripts/mimo_golden_consistency.
   files within the 2048 training context (`forward_len{128,1024,2048}`, `logits_last32`) of
   relRMS(torch fp32 reference, golden) = 3.28e-2 (len128; 2.4e-2 at 1024 and 2048). EPS (2.09e-2)
   was measured on SISO's greedy decode, whose logits are larger and more peaked. Used for MIMO's
-  decode logits (fixed random ids). Max-abs on random tokens is still open: MIMO's decode reaches
-  0.72 vs EPS_ABS 0.31 (SISO's reference reaches 0.40-0.47 on random tokens, MIMO's 0.43-0.64),
-  kept as a visible non-strict xfail (`test_05e`, MIMO torch).
+  decode logits (fixed random ids). Max-abs on random tokens is reported, not asserted (heavy
+  tails: MIMO's decode 0.72 vs EPS_ABS 0.31); instead mean KL(golden || ours) and top-1 agreement
+  are asserted against the SISO reference's worst values on the same random-token files
+  (KL 6.0e-4, top-1 0.969). MIMO passes top-1 (0.984) and exceeds the KL threshold (9.8e-4),
+  which matches MIMO's own reference-vs-golden KL on its random-token files (6.9-9.6e-4): a
+  visible non-strict xfail (`test_05e`, MIMO torch) pending a decision.
 - **Per-position checks are aggregated.** Each state check over positions (prefill + kept steps,
   or several cross steps) asserts, per layer, sqrt(Σ‖err‖² / Σ‖ref‖²) over its positions against
   its tier; the worst single position is an info row. Same in `tests/test_native_precision.py`.

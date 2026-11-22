@@ -158,8 +158,8 @@ def test_05d_step_logits(backend, decode_npz, decode_run, floor, spec, request):
 
 
 @pytest.mark.xfail(reason=_BF16_AT_FLOOR, strict=False)
-def test_05e_decode_logits_maxabs(backend, decode_npz, decode_run, floor):  # noqa: F811
-    _suite.test_05e_decode_logits_maxabs(backend, decode_npz, decode_run, floor)
+def test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, spec, request):  # noqa: F811
+    _suite.test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, spec, request)
 
 
 @pytest.mark.xfail(reason=_BF16_AT_FLOOR, strict=False)

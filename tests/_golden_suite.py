@@ -47,7 +47,9 @@ each other. That gives four tiers:
              ~3.3e-2. EPS was measured on SISO's greedy decode, whose logits are larger and more
              peaked; on random-token contexts the same CUDA rounding is a larger relative error
              (SISO's own reference is 2.4-3.3e-2 from golden there). Applies wherever logits are
-             compared on random tokens (MIMO's decode). max|Δlogit| stays at EPS_ABS.
+             compared on random tokens (MIMO's decode). Max-abs on random tokens is heavy-tailed and
+             reported only; instead mean KL(golden || ours) <= the SISO max and top-1 agreement >=
+             the SISO min on the same files.
   states     angle: RMS circular error in radians. A rotation error of δ rad perturbs the
              rotated q/k by relative ~δ, so it shares the relRMS scale.
              - one step from golden states: all four states <= EPS_REL (less computation than
@@ -185,20 +187,32 @@ def floor():
 RANDOM_FLOOR_LENS = (128, 1024, 2048)
 
 
+def kl_and_top1(ours, gold) -> tuple[float, float]:
+    """Mean over positions of KL(softmax(gold) || softmax(ours)), and the fraction of positions
+    whose argmax agrees. ours, gold: (positions, V) logits."""
+    a = torch.log_softmax(torch.as_tensor(np.asarray(ours) if not isinstance(ours, torch.Tensor) else ours).double(), -1)
+    g = torch.log_softmax(torch.as_tensor(np.asarray(gold)).double().reshape(a.shape), -1)
+    kl = (g.exp() * (g - a)).sum(-1).mean().item()
+    return kl, (a.argmax(-1) == g.argmax(-1)).double().mean().item()
+
+
 @pytest.fixture(scope="session")
 def random_token_floor():
-    """relRMS tolerance for logits on random-token contexts (see "Logits on random tokens").
-
-    max over the SISO random-id golden files inside the 2048 training context of
-    relRMS(torch fp32 reference, golden) on their saved logits (logits_last32). ~30 s."""
+    """Tolerances for logits on random-token contexts (see "Logits on random tokens"), from the
+    SISO random-id golden files inside the 2048 training context (logits_last32), torch fp32
+    reference vs golden: max relRMS, max mean KL(golden || ours), min top-1 agreement. ~30 s."""
     cfg, p = R.load_model(SISO_SPEC.torch_weights)
-    vals = {}
+    rel, kl, top1 = {}, {}, {}
     for L in RANDOM_FLOOR_LENS:
         f = np.load(GOLDEN / f"forward_len{L}.npz")
         fh, _, _ = R.forward(cfg, p, torch.from_numpy(f["input_ids"]), logits=False)
-        vals[L] = rel_rms(fh[0, -32:] @ p["lm_head.weight"].T, f["logits_last32"][0])
-        info(f"[floor] SISO torch-fp32 vs golden, random-token logits, len{L} last 32", "relRMS", vals[L])
-    return max(vals.values())
+        ours = fh[0, -32:] @ p["lm_head.weight"].T
+        rel[L] = rel_rms(ours, f["logits_last32"][0])
+        kl[L], top1[L] = kl_and_top1(ours, f["logits_last32"][0])
+        info(f"[floor] SISO torch-fp32 vs golden, random-token logits, len{L} last 32", "relRMS", rel[L])
+        info(f"[floor] SISO torch-fp32 vs golden, random-token logits, len{L} last 32", "KL", kl[L])
+        info(f"[floor] SISO torch-fp32 vs golden, random-token logits, len{L} last 32", "top1", top1[L])
+    return {"rel": max(rel.values()), "kl": max(kl.values()), "top1": min(top1.values())}
 
 
 @pytest.fixture(scope="module")
@@ -458,7 +472,7 @@ def test_05d_step_logits(backend, decode_npz, decode_run, floor, spec, request):
         check(f"[{n}] decode logits vs step_logits", "maxabs", max_abs(ours, gold), floor["abs"])
         check(f"[{n}] decode logits vs step_logits", "relRMS", rel_rms(ours, gold), floor["rel"])
     else:
-        rel_tol = request.getfixturevalue("random_token_floor") if spec.decode_tokens == "random" else floor["rel"]
+        rel_tol = request.getfixturevalue("random_token_floor")["rel"] if spec.decode_tokens == "random" else floor["rel"]
         check(f"[{n}] decode logits vs parallel_logits ({spec.decode_tokens} tokens)", "relRMS",
               rel_rms(ours, par), rel_tol)
     if spec.decode_tokens == "greedy":
@@ -466,13 +480,23 @@ def test_05d_step_logits(backend, decode_npz, decode_run, floor, spec, request):
         assert (greedy == decode_npz["all_ids"][0, N_PROMPT:]).all(), "greedy tokens differ from golden"
 
 
-def test_05e_decode_logits_maxabs(backend, decode_npz, decode_run, floor):
-    """max|Δlogit| of the 64 decode positions vs parallel_logits, <= EPS_ABS (separate from 05d so
-    that relRMS and max-abs are reported independently)."""
+def test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, spec, request):
+    """The 64 decode positions vs parallel_logits beyond relRMS. Greedy tokens (SISO):
+    max|Δlogit| <= EPS_ABS. Random tokens (MIMO): max-abs is reported only (heavy-tailed on random
+    contexts); asserted are mean KL(golden || ours) <= the SISO random-token max and top-1 agreement
+    >= the SISO random-token min (fixture random_token_floor, same rule as the relRMS floor)."""
     prefill_logits, _, _, our_steps = decode_run
     ours = torch.cat([prefill_logits[0, -1:], our_steps[:-1]])
     par = decode_npz["parallel_logits"].astype(np.float32)
-    check(f"[{backend.name}] decode logits vs parallel_logits", "maxabs", max_abs(ours, par), floor["abs"])
+    n = backend.name
+    if spec.decode_tokens == "greedy":
+        check(f"[{n}] decode logits vs parallel_logits", "maxabs", max_abs(ours, par), floor["abs"])
+        return
+    rt = request.getfixturevalue("random_token_floor")
+    kl, top1 = kl_and_top1(ours, par)
+    info(f"[{n}] decode logits vs parallel_logits (random tokens, not asserted)", "maxabs", max_abs(ours, par))
+    check(f"[{n}] decode logits vs parallel_logits (random tokens): 1 - top-1 agreement", "1-top1", 1 - top1, 1 - rt["top1"])
+    check(f"[{n}] decode logits vs parallel_logits (random tokens): mean KL(golden||ours)", "KL", kl, rt["kl"])
 
 
 # --------------------------------------------------------------------------------------
