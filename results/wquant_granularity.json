@@ -1,0 +1,202 @@
+{
+  "meta": {
+    "precision": "fp32_wrap",
+    "eval": "WikiText-103 test, 4 x 4096 (skip 2 windows)",
+    "calibration": "WikiText-103 train, 64 x 2048",
+    "weight_format": "g64 = mx.quantize affine, group 64"
+  },
+  "rows": [
+    {
+      "config": "W4 per-channel + A8slices (earlier W4A8)",
+      "model": "siso-187m",
+      "weights": "per-channel",
+      "acts": "A8slices",
+      "positions": 4096,
+      "mean_dnll": 0.4541549718414899,
+      "mean_kl": 0.4967497621896899,
+      "mean_kl_0_512": 0.517169381130941,
+      "mean_kl_512_2048": 0.48877046554102793,
+      "mean_kl_2048_4096": 0.4976293299408736
+    },
+    {
+      "config": "W4 g64 + A8slices",
+      "model": "siso-187m",
+      "weights": "g64",
+      "acts": "A8slices",
+      "positions": 4096,
+      "mean_dnll": 0.12774641014402732,
+      "mean_kl": 0.1184888796893572,
+      "mean_kl_0_512": 0.1077747551113859,
+      "mean_kl_512_2048": 0.11603272300554024,
+      "mean_kl_2048_4096": 0.12300952834671275
+    },
+    {
+      "config": "W4 per-channel + A8in",
+      "model": "siso-187m",
+      "weights": "per-channel",
+      "acts": "A8in",
+      "positions": 4096,
+      "mean_dnll": 0.4730105552007444,
+      "mean_kl": 0.5185245076811491,
+      "mean_kl_0_512": 0.5423130293445411,
+      "mean_kl_512_2048": 0.5118343303169676,
+      "mean_kl_2048_4096": 0.5175950102884372
+    },
+    {
+      "config": "W4 g64 + A8in (W4A8 default)",
+      "model": "siso-187m",
+      "weights": "g64",
+      "acts": "A8in",
+      "positions": 4096,
+      "mean_dnll": 0.1424113954999484,
+      "mean_kl": 0.13376609844415982,
+      "mean_kl_0_512": 0.12271243001931254,
+      "mean_kl_512_2048": 0.13155788141470218,
+      "mean_kl_2048_4096": 0.13818567832246487
+    },
+    {
+      "config": "W4 per-channel only",
+      "model": "siso-187m",
+      "weights": "per-channel",
+      "acts": "none",
+      "positions": 4096,
+      "mean_dnll": 0.4538571657030843,
+      "mean_kl": 0.4965001333887793,
+      "mean_kl_0_512": 0.5166658758995482,
+      "mean_kl_512_2048": 0.48887258032679287,
+      "mean_kl_2048_4096": 0.4971793625575769
+    },
+    {
+      "config": "W4 g64 only",
+      "model": "siso-187m",
+      "weights": "g64",
+      "acts": "none",
+      "positions": 4096,
+      "mean_dnll": 0.12671924813184887,
+      "mean_kl": 0.11798953086525882,
+      "mean_kl_0_512": 0.10689714496029978,
+      "mean_kl_512_2048": 0.11536340209732894,
+      "mean_kl_2048_4096": 0.12273222391744598
+    },
+    {
+      "config": "A8in only",
+      "model": "siso-187m",
+      "weights": "fp",
+      "acts": "A8in",
+      "positions": 4096,
+      "mean_dnll": 0.015292586380383,
+      "mean_kl": 0.01381081697818877,
+      "mean_kl_0_512": 0.014607632603768295,
+      "mean_kl_512_2048": 0.01346148136564155,
+      "mean_kl_2048_4096": 0.013873614781204302
+    },
+    {
+      "config": "A8slices only",
+      "model": "siso-187m",
+      "weights": "fp",
+      "acts": "A8slices",
+      "positions": 4096,
+      "mean_dnll": 0.00039342540549114347,
+      "mean_kl": 0.000475091341835137,
+      "mean_kl_0_512": 0.000495773250700493,
+      "mean_kl_512_2048": 0.0004676214117112128,
+      "mean_kl_2048_4096": 0.0004755233122117411
+    },
+    {
+      "config": "W4 per-channel + A8slices (earlier W4A8)",
+      "model": "mimo-187m",
+      "weights": "per-channel",
+      "acts": "A8slices",
+      "positions": 4096,
+      "mean_dnll": 0.296527710132068,
+      "mean_kl": 0.2988805737378084,
+      "mean_kl_0_512": 0.2531509638599232,
+      "mean_kl_512_2048": 0.2888152191729958,
+      "mean_kl_2048_4096": 0.31786199213088917
+    },
+    {
+      "config": "W4 g64 + A8slices",
+      "model": "mimo-187m",
+      "weights": "g64",
+      "acts": "A8slices",
+      "positions": 4096,
+      "mean_dnll": 0.10758027416886762,
+      "mean_kl": 0.09647367177072542,
+      "mean_kl_0_512": 0.08829071673509148,
+      "mean_kl_512_2048": 0.09435998569643618,
+      "mean_kl_2048_4096": 0.10010467508535084
+    },
+    {
+      "config": "W4 per-channel + A8in",
+      "model": "mimo-187m",
+      "weights": "per-channel",
+      "acts": "A8in",
+      "positions": 4096,
+      "mean_dnll": 0.31203488272149116,
+      "mean_kl": 0.3108841917691715,
+      "mean_kl_0_512": 0.26434627205323125,
+      "mean_kl_512_2048": 0.3007944790808376,
+      "mean_kl_2048_4096": 0.33008595621440695
+    },
+    {
+      "config": "W4 g64 + A8in (W4A8 default)",
+      "model": "mimo-187m",
+      "weights": "g64",
+      "acts": "A8in",
+      "positions": 4096,
+      "mean_dnll": 0.11792130160029046,
+      "mean_kl": 0.10531156152257043,
+      "mean_kl_0_512": 0.09865590719779149,
+      "mean_kl_512_2048": 0.10346362458390039,
+      "mean_kl_2048_4096": 0.1083614278077677
+    },
+    {
+      "config": "W4 per-channel only",
+      "model": "mimo-187m",
+      "weights": "per-channel",
+      "acts": "none",
+      "positions": 4096,
+      "mean_dnll": 0.29617337565287016,
+      "mean_kl": 0.29844986323119704,
+      "mean_kl_0_512": 0.2526018789287434,
+      "mean_kl_512_2048": 0.2886476419182055,
+      "mean_kl_2048_4096": 0.3172635252915541
+    },
+    {
+      "config": "W4 g64 only",
+      "model": "mimo-187m",
+      "weights": "g64",
+      "acts": "none",
+      "positions": 4096,
+      "mean_dnll": 0.10778462997404858,
+      "mean_kl": 0.09577987962313089,
+      "mean_kl_0_512": 0.0878618480661082,
+      "mean_kl_512_2048": 0.09340776512554398,
+      "mean_kl_2048_4096": 0.09953847338557675
+    },
+    {
+      "config": "A8in only",
+      "model": "mimo-187m",
+      "weights": "fp",
+      "acts": "A8in",
+      "positions": 4096,
+      "mean_dnll": 0.008210419939132407,
+      "mean_kl": 0.009566624346690651,
+      "mean_kl_0_512": 0.01018936655311009,
+      "mean_kl_512_2048": 0.009734922610842245,
+      "mean_kl_2048_4096": 0.009284715096972096
+    },
+    {
+      "config": "A8slices only",
+      "model": "mimo-187m",
+      "weights": "fp",
+      "acts": "A8slices",
+      "positions": 4096,
+      "mean_dnll": 0.0006921946769580245,
+      "mean_kl": 0.0006304741211532565,
+      "mean_kl_0_512": 0.0005831858652942112,
+      "mean_kl_512_2048": 0.0006120288077006893,
+      "mean_kl_2048_4096": 0.0006561301702074432
+    }
+  ]
+}
