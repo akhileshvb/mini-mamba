@@ -15,6 +15,8 @@ uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python -m mamba3.convert --src weights/mimo-187m --dst weights/mimo-187m-mlx
 # real text + tokenizer for eval/angle_drift.py (gitignored, under data/)
 .venv/bin/hf download Salesforce/wikitext --repo-type dataset --include "wikitext-103-raw-v1/test-*" --local-dir data/wikitext
+# calibration text for eval/wquant.py (GPTQ, bias correction)
+.venv/bin/hf download Salesforce/wikitext --repo-type dataset --include "wikitext-103-raw-v1/train-00000-*" --local-dir data/wikitext
 .venv/bin/hf download unsloth/Meta-Llama-3.1-8B tokenizer.json tokenizer_config.json special_tokens_map.json --local-dir data/tokenizer-llama31
 .venv/bin/python scripts/inspect_checkpoint.py   # print keys/shapes, cross-check modules.txt
 ```
@@ -27,7 +29,9 @@ Golden files are stored with Git LFS (`brew install git-lfs && git lfs install`)
 - `mamba3/model.py` — the MLX port: `step` (decode), `forward_loop` / `forward_chunked` (prefill),
   `Precision` (`fp32`; `native_bf16` / `native_fp16` = weights and Linears natively in low
   precision, states fp32; `cuda_bf16` = fp32 with CUDA's bf16 rounding emulated; optional
-  `wrap_angles`), `QuantConfig` fake-quant hook points (weights, in_proj slices, `angle_inc`, state writes). Weights via
+  `wrap_angles`), `QuantConfig` fake-quant hook points (weights, Linear inputs, in_proj slices, `angle_inc`,
+  state writes), `quantize_params` (real mx.quantize weights, optionally untied lm_head), per-layer MIMO
+  ranks (`Config.layer_ranks`), optional per-head x rotation (`M.x_rotation`). Weights via
   `python -m mamba3.convert` → `weights/siso-187m-mlx/`.
 - `eval/bench.py` (latency, memory, weight bytes, decode FLOPs; `--models siso-187m mimo-187m`; baseline `native_bf16`) and `eval/angle_drift.py`
   (`drift`: fp32 vs bf16 angle drift; `offset` / `quant` / `timescale`: does only relative angle error
@@ -38,7 +42,11 @@ Golden files are stored with Git LFS (`brew install git-lfs && git lfs install`)
   `weights`: in_proj angle/dd_dt weight rows; `state`: ssm/angle state on write),
   `eval/rank_study.py` (MIMO rank contributions and one-rank ablations), `eval/quality.py`
   (`ppl`: WikiText-103 perplexity and perplexity vs position; `zeroshot`: lm-eval-harness tasks via
-  an MLX wrapper). Decode can be compiled: `M.compile_step`.
+  an MLX wrapper; `eval/paper_compare.py` vs the paper's Table 3), `eval/wquant.py` (deployable g64
+  weight quant: granularity, per-module, per-slice allocation + GPTQ + bias correction, Hadamard
+  rotations), `eval/draft_bench.py` (real-quantized embedding / lm_head drafts; speculative-decoding
+  cost model), `eval/rank_prune.py` (MIMO rank pruning without retraining), `eval/phase3_bench.py`.
+  Decode can be compiled: `M.compile_step`.
 - Tests: `pytest tests/` — `test_reference_torch.py` and `test_mlx.py` share the golden checks in
   `tests/_golden_suite.py`; `test_reference_torch_mimo.py` / `test_mlx_mimo.py` re-run the same
   tests on MIMO (only the `spec` fixture changes; what MIMO changes and why is in the suite docstring).
