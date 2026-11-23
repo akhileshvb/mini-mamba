@@ -49,10 +49,9 @@ each other. That gives four tiers:
              (SISO's own reference is 2.4-3.3e-2 from golden there). Applies wherever logits are
              compared on random tokens (MIMO's decode). Max-abs on random tokens is heavy-tailed and
              reported only; instead top-1 agreement >= the SISO min on the same files, and mean
-             KL(golden || ours) <= the same max KL measured on the checkpoint's own random-id
-             files (fixture mimo_random_token_floor for MIMO: 6.9e-4 / 7.9e-4 / 9.6e-4 at
-             len1024 / 2048 / 128, vs SISO's 4.1-6.0e-4; in KL terms MIMO's CUDA path sits
-             farther from exact than SISO's).
+             KL(golden || our step path) <= 1.05 x KL(golden || torch fp32 parallel) at the
+             same positions (MIMO decode: the CUDA noise at those positions is 9.77e-4, above
+             the forward-file maxima: SISO 6.0e-4, MIMO 9.6e-4, which are reported).
   states     angle: RMS circular error in radians. A rotation error of δ rad perturbs the
              rotated q/k by relative ~δ, so it shares the relRMS scale.
              - one step from golden states: all four states <= EPS_REL (less computation than
@@ -495,13 +494,28 @@ def test_05d_step_logits(backend, decode_npz, decode_run, floor, spec, request):
         assert (greedy == decode_npz["all_ids"][0, N_PROMPT:]).all(), "greedy tokens differ from golden"
 
 
+@pytest.fixture(scope="module")
+def decode_parallel_kl(spec):
+    """KL(golden parallel_logits || torch fp32 exact parallel forward) at the 64 decode positions:
+    the CUDA noise at exactly the positions test_05e scores (scripts/mimo_golden_consistency.py)."""
+    cfg, p = R.load_model(spec.torch_weights)
+    d = np.load(spec.dir / "decode_trimmed.npz")
+    ids = torch.from_numpy(d["all_ids"][:, :N_PROMPT + N_STEPS - 1].astype(np.int64))
+    fh, _, _ = R.forward(cfg, p, ids, logits=False)
+    kl, _ = kl_and_top1(fh[0, N_PROMPT - 1:] @ p["lm_head.weight"].T, d["parallel_logits"])
+    info(f"[floor] {spec.model} torch-fp32 parallel vs golden, 64 decode positions", "KL", kl)
+    return kl
+
+
 def test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, spec, request):
     """The 64 decode positions vs parallel_logits beyond relRMS. Greedy tokens (SISO):
     max|Δlogit| <= EPS_ABS. Random tokens (MIMO): max-abs is reported only (heavy-tailed on random
-    contexts); asserted are top-1 agreement >= the SISO random-token min (fixture random_token_floor,
-    same rule as the relRMS floor) and mean KL(golden || ours) <= the max over MIMO's own random-id
-    files (fixture mimo_random_token_floor: KL is where MIMO's CUDA path sits farther from exact
-    than SISO's, so the SISO KL does not transfer)."""
+    contexts). Asserted: (1) mean KL(golden || our step path) <= 1.05 x KL(golden || torch fp32
+    exact parallel forward) at the same positions (fixture decode_parallel_kl): the step path may
+    not add more than 5% to the CUDA noise there; (2) our own step path vs our own parallel forward
+    of the same ids: relRMS <= EPS_REL; (3) top-1 agreement with golden >= the SISO random-token
+    min. The KL against the forward-file floors (random_token_floor, mimo_random_token_floor) is
+    reported."""
     prefill_logits, _, _, our_steps = decode_run
     ours = torch.cat([prefill_logits[0, -1:], our_steps[:-1]])
     par = decode_npz["parallel_logits"].astype(np.float32)
@@ -510,11 +524,18 @@ def test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, 
         check(f"[{n}] decode logits vs parallel_logits", "maxabs", max_abs(ours, par), floor["abs"])
         return
     rt = request.getfixturevalue("random_token_floor")
-    kl_tol = request.getfixturevalue("mimo_random_token_floor")["kl"] if spec.model == "mimo-187m" else rt["kl"]
     kl, top1 = kl_and_top1(ours, par)
     info(f"[{n}] decode logits vs parallel_logits (random tokens, not asserted)", "maxabs", max_abs(ours, par))
+    for fx in ("random_token_floor", "mimo_random_token_floor"):
+        info(f"[{n}] decode KL(golden||ours) / {fx} KL (not asserted)", "ratio", kl / request.getfixturevalue(fx)["kl"])
     check(f"[{n}] decode logits vs parallel_logits (random tokens): 1 - top-1 agreement", "1-top1", 1 - top1, 1 - rt["top1"])
-    check(f"[{n}] decode logits vs parallel_logits (random tokens): mean KL(golden||ours)", "KL", kl, kl_tol)
+    check(f"[{n}] decode KL(golden||step) vs 1.05 x KL(golden||fp32 parallel), same positions", "KL", kl,
+          1.05 * request.getfixturevalue("decode_parallel_kl"))
+    ids = decode_npz["all_ids"][:, :N_PROMPT + N_STEPS - 1].astype(np.int64)
+    _, own_par = backend.forward(ids)
+    own_par = torch.as_tensor(np.asarray(own_par, dtype=np.float32) if not isinstance(own_par, torch.Tensor) else own_par.float())
+    check(f"[{n}] own step path vs own parallel forward, 64 decode positions", "relRMS",
+          rel_rms(ours, own_par[0, N_PROMPT - 1:]), floor["rel"])
 
 
 # --------------------------------------------------------------------------------------
