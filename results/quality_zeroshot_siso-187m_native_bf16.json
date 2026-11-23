@@ -1,0 +1,79 @@
+{
+  "meta": {
+    "model": "siso-187m",
+    "precision": "native_bf16",
+    "lm_eval": "0.4.13",
+    "num_fewshot": 0,
+    "limit": null,
+    "max_len": 2048,
+    "seconds": 459,
+    "n_samples": {
+      "lambada_openai": {
+        "original": 5153,
+        "effective": 5153
+      },
+      "hellaswag": {
+        "original": 10042,
+        "effective": 10042
+      },
+      "piqa": {
+        "original": 1838,
+        "effective": 1838
+      },
+      "arc_easy": {
+        "original": 2376,
+        "effective": 2376
+      },
+      "arc_challenge": {
+        "original": 1172,
+        "effective": 1172
+      },
+      "winogrande": {
+        "original": 1267,
+        "effective": 1267
+      }
+    }
+  },
+  "results": {
+    "lambada_openai": {
+      "sample_len": 5153,
+      "perplexity,none": 33.19970965171161,
+      "perplexity_stderr,none": 1.3301967918756,
+      "acc,none": 0.3483407723656123,
+      "acc_stderr,none": 0.006637805195772958
+    },
+    "hellaswag": {
+      "sample_len": 10042,
+      "acc,none": 0.3401712806213902,
+      "acc_stderr,none": 0.004727983434195582,
+      "acc_norm,none": 0.4055964947221669,
+      "acc_norm_stderr,none": 0.004900036261308791
+    },
+    "piqa": {
+      "sample_len": 1838,
+      "acc,none": 0.6773667029379761,
+      "acc_stderr,none": 0.010907166359856488,
+      "acc_norm,none": 0.6702937976060935,
+      "acc_norm_stderr,none": 0.010968357083095149
+    },
+    "arc_easy": {
+      "sample_len": 2376,
+      "acc,none": 0.6317340067340067,
+      "acc_stderr,none": 0.009897286209010814,
+      "acc_norm,none": 0.531986531986532,
+      "acc_norm_stderr,none": 0.010238767643185735
+    },
+    "arc_challenge": {
+      "sample_len": 1172,
+      "acc,none": 0.26535836177474403,
+      "acc_stderr,none": 0.012902554762313832,
+      "acc_norm,none": 0.2960750853242321,
+      "acc_norm_stderr,none": 0.013340916085246126
+    },
+    "winogrande": {
+      "sample_len": 1267,
+      "acc,none": 0.516179952644041,
+      "acc_stderr,none": 0.014045126130978676
+    }
+  }
+}
