@@ -1,0 +1,129 @@
+{
+  "meta": {
+    "precision": "native_bf16",
+    "decode": "compiled",
+    "quality": "2 x 2048 WikiText-103 test, chunked, vs bf16"
+  },
+  "rows": [
+    {
+      "model": "siso-187m",
+      "config": "bf16",
+      "weight_mb": 373.892352,
+      "decode_read_mb_per_token": 373.893888,
+      "decode_ms": 3.1301250000979053,
+      "kl_vs_full": 0.0,
+      "dnll_vs_full": 0.0,
+      "top1_agreement_vs_full": 1.0
+    },
+    {
+      "model": "siso-187m",
+      "config": "W4 blocks, emb/lm_head bf16 (tied)",
+      "weight_mb": 247.029504,
+      "decode_read_mb_per_token": 247.03104,
+      "decode_ms": 2.891458500016597,
+      "kl_vs_full": 0.12220394468023521,
+      "dnll_vs_full": 0.12116498744580895,
+      "top1_agreement_vs_full": 0.792724609375
+    },
+    {
+      "model": "siso-187m",
+      "config": "W4 blocks, emb/lm_head W4 (tied)",
+      "weight_mb": 105.43488,
+      "decode_read_mb_per_token": 105.435312,
+      "decode_ms": 2.259417000459507,
+      "kl_vs_full": 0.3382951924838018,
+      "dnll_vs_full": 0.33571538876276463,
+      "top1_agreement_vs_full": 0.650146484375
+    },
+    {
+      "model": "siso-187m",
+      "config": "W4 blocks, emb/lm_head W8 (tied)",
+      "weight_mb": 154.685184,
+      "decode_read_mb_per_token": 154.686,
+      "decode_ms": 2.4388129995713825,
+      "kl_vs_full": 0.12325278249507932,
+      "dnll_vs_full": 0.11893280188087374,
+      "top1_agreement_vs_full": 0.789794921875
+    },
+    {
+      "model": "siso-187m",
+      "config": "W4 blocks, emb W4 + lm_head W8 (untied)",
+      "weight_mb": 210.091776,
+      "decode_read_mb_per_token": 154.685616,
+      "decode_ms": 2.455958499922417,
+      "kl_vs_full": 0.13797920461625068,
+      "dnll_vs_full": 0.12798036902677268,
+      "top1_agreement_vs_full": 0.77978515625
+    },
+    {
+      "model": "siso-187m",
+      "config": "W8 all (tied)",
+      "weight_mb": 198.811392,
+      "decode_read_mb_per_token": 198.812208,
+      "decode_ms": 2.4739165000937646,
+      "kl_vs_full": 0.002778368624843819,
+      "dnll_vs_full": 0.0029747748048976064,
+      "top1_agreement_vs_full": 0.960693359375
+    },
+    {
+      "model": "mimo-187m",
+      "config": "bf16",
+      "weight_mb": 375.661824,
+      "decode_read_mb_per_token": 375.66336,
+      "decode_ms": 3.207291500075371,
+      "kl_vs_full": 0.0,
+      "dnll_vs_full": 0.0,
+      "top1_agreement_vs_full": 1.0
+    },
+    {
+      "model": "mimo-187m",
+      "config": "W4 blocks, emb/lm_head bf16 (tied)",
+      "weight_mb": 248.798976,
+      "decode_read_mb_per_token": 248.800512,
+      "decode_ms": 2.8585624995685066,
+      "kl_vs_full": 0.10361467265195323,
+      "dnll_vs_full": 0.11837460333481431,
+      "top1_agreement_vs_full": 0.818359375
+    },
+    {
+      "model": "mimo-187m",
+      "config": "W4 blocks, emb/lm_head W4 (tied)",
+      "weight_mb": 107.204352,
+      "decode_read_mb_per_token": 107.204784,
+      "decode_ms": 2.3162705010690843,
+      "kl_vs_full": 0.26285188988330566,
+      "dnll_vs_full": 0.27012343308888376,
+      "top1_agreement_vs_full": 0.695068359375
+    },
+    {
+      "model": "mimo-187m",
+      "config": "W4 blocks, emb/lm_head W8 (tied)",
+      "weight_mb": 156.454656,
+      "decode_read_mb_per_token": 156.455472,
+      "decode_ms": 2.501396000297973,
+      "kl_vs_full": 0.1047285142918748,
+      "dnll_vs_full": 0.12065269588492811,
+      "top1_agreement_vs_full": 0.81884765625
+    },
+    {
+      "model": "mimo-187m",
+      "config": "W4 blocks, emb W4 + lm_head W8 (untied)",
+      "weight_mb": 211.861248,
+      "decode_read_mb_per_token": 156.455088,
+      "decode_ms": 2.544562500588654,
+      "kl_vs_full": 0.12251311477127413,
+      "dnll_vs_full": 0.14364725607447326,
+      "top1_agreement_vs_full": 0.814208984375
+    },
+    {
+      "model": "mimo-187m",
+      "config": "W8 all (tied)",
+      "weight_mb": 200.580864,
+      "decode_read_mb_per_token": 200.58168,
+      "decode_ms": 2.484999999978754,
+      "kl_vs_full": 0.0025815379755370384,
+      "dnll_vs_full": -0.0007882167119532824,
+      "top1_agreement_vs_full": 0.969482421875
+    }
+  ]
+}
