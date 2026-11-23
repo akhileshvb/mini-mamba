@@ -4,6 +4,7 @@
     python -m eval.wquant modules       # item 4: W4 on one module type at a time
     python -m eval.wquant method        # items 5-6: slice sensitivity, bit allocation, GPTQ, bias correction
     python -m eval.wquant hadamard      # item 7: residual-stream rotation; per-head x rotation
+    python -m eval.wquant method_exact  # check: the exact optimum of the same additive-KL allocation
 
 Numerics: the MLX fp32 model, wrap_angles on (eval/common.py:QUANT_PREC), fake quant.
 
@@ -35,6 +36,9 @@ Bit allocation: per-slice sensitivity KL_s(b) = KL with only slice s's in_proj r
   with the largest (KL_s(b) - KL_s(b')) / ((b' - b) rows_s) that keeps Σ rows_s b_s / Σ rows_s
   within the budget (4.0 / 3.5 / 3.0 average bits over in_proj weights, scales not counted).
   Assumes slice KLs add. Rest of the model: out_proj / fc1 / fc2 W4 g64 RTN, A8in.
+  method_exact: the same objective (Σ_s KL_s(b_s) within the budget) solved exactly by enumerating
+  all 4^8 allocations; greedy KL-per-bit is myopic here (it buys the small slices up to 8 bits
+  first and then cannot afford x at 3 bits).
 Bias correction: per in_proj output channel, b = E[W u - Ŵ Q8(u)] over the calibration tokens,
   with u the quantized model's own in_proj inputs (so it also absorbs the input quant's mean
   effect), added to the in_proj output.
@@ -351,6 +355,52 @@ def allocate(cfg, kl: dict, budget: float) -> dict:
         bits[best[0]] = best[1]
 
 
+def allocate_exact(cfg, kl: dict, budget: float) -> dict:
+    import itertools
+    rows = np.array([slice_rows(cfg, s).stop - slice_rows(cfg, s).start for s in SLICES], float)
+    best, best_kl = None, np.inf
+    for combo in itertools.product(SENS_BITS, repeat=len(SLICES)):
+        if (rows * combo).sum() > budget * rows.sum() + 1e-9:
+            continue
+        tot = sum(kl[(s, b)] for s, b in zip(SLICES, combo))
+        if tot < best_kl:
+            best, best_kl = combo, tot
+    return dict(zip(SLICES, best))
+
+
+def main_method_exact(args):
+    import csv
+    sens = [r for r in csv.DictReader(open(args.out / "wquant_method_alloc.csv")) if r["kind"] == "sensitivity"]
+    rows, alloc_rows = [], []
+    cal = train_windows()
+    for model in MODELS:
+        print(f"[{model}]", flush=True)
+        cfg, p = M.load_model(f"weights/{model}-mlx")
+        kl = {(r["slice"], int(r["bits"])): float(r["kl"]) for r in sens if r["model"] == model}
+        H = hessians(cfg, p, cal)
+        ev = Evaluator(cfg, p, eval_windows())
+        for budget in (4.0, 3.5, 3.0):
+            for how, fn in (("greedy", allocate), ("exact", allocate_exact)):
+                bits = fn(cfg, kl, budget)
+                pred = sum(kl[(s, bits[s])] for s in SLICES)
+                alloc_rows.append({"model": model, "budget": budget, "allocator": how, "avg_bits": avg_bits(cfg, bits),
+                                   "predicted_sum_kl": pred, **{f"bits_{s}": bits[s] for s in SLICES}})
+                print(f"  {budget} {how}: {bits} avg {avg_bits(cfg, bits):.3f}, Σ isolated KL {pred:.4f}", flush=True)
+                if how == "greedy":
+                    continue
+                for method, use_gptq in (("RTN", False), ("GPTQ", True)):
+                    ip = (gptq_in_proj(cfg, p, H, bits) if use_gptq else
+                          {i: in_proj_by_slice(cfg, p[wkey(i, "mixer.in_proj")], bits) for i in range(cfg.n_layer)})
+                    pq = quantize_modules(cfg, p, ("mixer.out_proj", "mlp.fc1", "mlp.fc2"), in_proj=ip)
+                    rows.append(ev(f"exact-allocated {method} @ {budget}", pq, act_in(8), model=model, budget=budget,
+                                   method=f"exact-allocated {method}", avg_bits=avg_bits(cfg, bits),
+                                   bits=" ".join(f"{s}:{bits[s]}" for s in SLICES)))
+        mx.clear_cache()
+    write_json(args.out / "wquant_method_exact.json", {"meta": meta(), "rows": rows, "allocation": alloc_rows})
+    write_csv(args.out / "wquant_method_exact.csv", rows)
+    write_csv(args.out / "wquant_method_exact_alloc.csv", alloc_rows)
+
+
 def avg_bits(cfg, bits: dict) -> float:
     rb = row_bits(cfg, bits)
     return float(rb.mean())
@@ -604,12 +654,12 @@ def json_rows(path: Path, key: str) -> list:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("study", choices=["granularity", "modules", "method", "hadamard"])
+    ap.add_argument("study", choices=["granularity", "modules", "method", "hadamard", "method_exact"])
     ap.add_argument("--out", type=Path, default=Path("results"))
     args = ap.parse_args()
     mx.set_cache_limit(2 * 2**30)
     {"granularity": main_granularity, "modules": main_modules, "method": main_method,
-     "hadamard": main_hadamard}[args.study](args)
+     "hadamard": main_hadamard, "method_exact": main_method_exact}[args.study](args)
 
 
 if __name__ == "__main__":
