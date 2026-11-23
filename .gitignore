@@ -7,14 +7,10 @@ __pycache__/
 # Model weights (download with: hf download state-spaces/mamba3-siso-187m --local-dir weights/siso-187m)
 weights/
 
-# Golden archive is redundant with the unzipped files
-tests/golden/**/*.zip
-
 .DS_Store
 
-# Full decode golden (~590 MB) is hosted on HF; tests use decode_trimmed.npz
-tests/golden/siso-187m/decode.npz
-tests/golden/mimo-187m/decode.npz
+# CUDA golden dump (~1 GB; no git-lfs): see README
+tests/golden/
 
 # Downloaded datasets and tokenizer
 data/

@@ -1,2 +1,0 @@
-# Golden reference outputs (~650 MB total, decode.npz alone ~590 MB) live in Git LFS.
-tests/golden/**/*.npz filter=lfs diff=lfs merge=lfs -text
