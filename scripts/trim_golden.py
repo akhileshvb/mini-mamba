@@ -1,6 +1,6 @@
 """Write decode_trimmed.npz from decode.npz: what the tests use.
 
-Usage: python scripts/trim_decode_golden.py [golden_dir]
+Usage: python scripts/trim_golden.py [golden_dir]
 
 decode_mode "step" (SISO): drop the step states except at steps KEEP_STEPS (listed in kept_steps).
 decode_mode "prefill_snapshots" (MIMO): decode.npz already holds only the saved steps (save_steps);

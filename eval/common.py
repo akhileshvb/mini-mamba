@@ -1,37 +1,33 @@
-"""Shared pieces of the eval studies: real-text windows, per-position NLL / KL, fake quantizers.
-
-QUANT_PREC is the numeric policy of every quantization experiment: the MLX fp32 model with
-wrap_angles on (Precision.wrap_angles; the stored angle stays in [0, 2π), so fp32 keeps ~1e-7 rad
-resolution however long the sequence). Parity tests stay on the unwrapped convention.
-"""
+"""Shared by the eval studies: WikiText-103 windows, per-position NLL / KL, the Evaluator, output
+and plot style."""
 
 from __future__ import annotations
 
 import csv
 import json
-from dataclasses import replace
+import time
 from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 
 from mamba3 import model as M
+from mamba3.quant import forward_hidden
 
-WIKITEXT = Path("data/wikitext/wikitext-103-raw-v1/test-00000-of-00001.parquet")
-TOKENIZER = Path("data/tokenizer-llama31")
-TOKEN_CACHE = Path("data/wikitext103_test_llama31_ids.npy")
+DATA = Path("data")
+WIKITEXT = DATA / "wikitext/wikitext-103-raw-v1/test-00000-of-00001.parquet"
+WIKITEXT_TRAIN = DATA / "wikitext/wikitext-103-raw-v1/train-00000-of-00002.parquet"
+TOKENIZER = DATA / "tokenizer-llama31"
+TOKEN_CACHE = DATA / "wikitext103_test_llama31_ids.npy"
+TRAIN_CACHE = DATA / "wikitext103_train0_llama31_ids.npy"
+BOS = 128000
+MODELS = ("siso-187m", "mimo-187m")
 
-QUANT_PREC = replace(M.FP32, name="fp32_wrap", wrap_angles=True)
-
-
-# --------------------------------------------------------------------------------------
-# Text
-# --------------------------------------------------------------------------------------
 
 def tokenizer():
     from transformers import AutoTokenizer
     if not (TOKENIZER / "tokenizer.json").exists():
-        raise SystemExit("missing tokenizer; see README (hf download unsloth/Meta-Llama-3.1-8B ...)")
+        raise SystemExit("missing tokenizer; see README")
     return AutoTokenizer.from_pretrained(str(TOKENIZER))
 
 
@@ -41,25 +37,42 @@ def wikitext_ids() -> np.ndarray:
         return np.load(TOKEN_CACHE)
     import pyarrow.parquet as pq
     if not WIKITEXT.exists():
-        raise SystemExit("missing data; see README (hf download Salesforce/wikitext ...)")
+        raise SystemExit("missing data; see README")
     ids = tokenizer()("".join(pq.read_table(WIKITEXT).column("text").to_pylist()), add_special_tokens=False).input_ids
     arr = np.array(ids, dtype=np.int32)
     np.save(TOKEN_CACHE, arr)
     return arr
 
 
-def windows(win: int, n: int, skip: int = 0, bos: int = 128000) -> np.ndarray:
-    """(n, win) int32: BOS + (win - 1) text tokens each, non-overlapping, after `skip` windows of the
-    same length (so calibration and evaluation windows never overlap when skip >= n_calib)."""
+def windows(win: int, n: int, skip: int = 0, bos: int = BOS) -> np.ndarray:
+    """(n, win) int32: BOS + (win - 1) test tokens each, non-overlapping, after `skip` windows of
+    the same length (so calibration and evaluation windows never overlap)."""
     ids, k = wikitext_ids(), win - 1
     if (skip + n) * k > len(ids):
         raise ValueError(f"WikiText-103 test has {len(ids)} tokens: not enough for {skip + n} x {win}")
     return np.array([[bos] + list(ids[(skip + j) * k:(skip + j + 1) * k]) for j in range(n)], dtype=np.int32)
 
 
-# --------------------------------------------------------------------------------------
-# Per-position NLL and KL from final hidden states (lm_head in position chunks)
-# --------------------------------------------------------------------------------------
+def all_windows(win: int, bos: int = BOS) -> np.ndarray:
+    ids, k = wikitext_ids(), win - 1
+    return np.array([[bos] + list(ids[j * k:(j + 1) * k]) for j in range(len(ids) // k)], dtype=np.int32)
+
+
+def train_windows(n: int = 64, win: int = 2049, bos: int = BOS) -> np.ndarray:
+    """Calibration windows from WikiText-103 train (first shard, first 12M characters). Cached."""
+    if not TRAIN_CACHE.exists():
+        import pyarrow.parquet as pq
+        text = "".join(pq.read_table(WIKITEXT_TRAIN).column("text").to_pylist())[:12_000_000]
+        np.save(TRAIN_CACHE, np.array(tokenizer()(text, add_special_tokens=False).input_ids, np.int32))
+    ids, k = np.load(TRAIN_CACHE), win - 1
+    assert n * k <= len(ids)
+    return np.array([[bos] + list(ids[j * k:(j + 1) * k]) for j in range(n)], np.int32)
+
+
+def eval_windows() -> np.ndarray:
+    """The 4 x 4096 test windows of the weight-quantization studies."""
+    return windows(4097, 4, skip=2)
+
 
 def _logprobs(p, fh):
     lg = M._lin(fh, p["lm_head.weight"], M.FP32).astype(mx.float32)
@@ -79,10 +92,8 @@ def nll_per_position(p, fh, ids, chunk: int = 512) -> np.ndarray:
 
 
 def kl_dnll_per_position(p, fh_base, fh, ids, chunk: int = 512, p_pert=None) -> tuple[np.ndarray, np.ndarray]:
-    """(B, L-1) KL(base || perturbed) and ΔNLL = NLL(perturbed) - NLL(base), per position.
-
-    The base logits use p's lm_head; the perturbed ones use p_pert's (default: p's too, which is
-    right only when the perturbation leaves lm_head and the final-hidden basis alone)."""
+    """(B, L-1) KL(base || perturbed) and ΔNLL = NLL(perturbed) - NLL(base). The perturbed model
+    is scored with p_pert's lm_head (default p's: only right if lm_head is unchanged)."""
     ids = mx.array(ids)
     p_pert = p if p_pert is None else p_pert
     kls, ds = [], []
@@ -104,119 +115,37 @@ def bucket(x: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
     return (np.arange(n) + 0.5) * size, m[: n * size].reshape(n, size).mean(1)
 
 
-# --------------------------------------------------------------------------------------
-# Fake quantizers
-# --------------------------------------------------------------------------------------
-
-def _round(mode: str):
-    return {"rtn": np.round, "floor": np.floor}[mode]
+def curve_rows(kl, d, size: int = 256, **keys) -> list[dict]:
+    xc, kb = bucket(kl, size)
+    _, db = bucket(d, size)
+    return [{**keys, "position": float(x), "kl": float(a), "dnll": float(b)} for x, a, b in zip(xc, kb, db)]
 
 
-def uniform_fq(absmax: float, bits: int, mode: str):
-    """Symmetric uniform b-bit fake quant on [-absmax, absmax] (one scale). mode 'rtn' (unbiased
-    on average) or 'floor' (biased by -Δ/2 on average)."""
-    qmax = 2 ** (bits - 1) - 1
-    delta = absmax / qmax
-    rnd = mx.round if mode == "rtn" else mx.floor
-    return lambda x: mx.clip(rnd(x / delta), -qmax, qmax) * delta
+def spearman(x, y) -> float:
+    rx, ry = np.argsort(np.argsort(x)), np.argsort(np.argsort(y))
+    return float(np.corrcoef(rx, ry)[0, 1])
 
 
-def ef_fq(absmax: float, bits: int, mode: str, stats: dict | None = None):
-    """Error-feedback fake quant of an activation sequence x: (B, L, C), sequential over L.
+class Evaluator:
+    """fp32 + wrap baseline on fixed windows; scores perturbed models (each with its own lm_head)."""
 
-        v_t = x_t + r_{t-1},   q_t = Q(v_t),   r_t = v_t - q_t      (r per batch row and channel)
+    def __init__(self, cfg, p, ids):
+        self.cfg, self.p, self.ids = cfg, p, ids
+        self.fh0 = forward_hidden(cfg, p, ids)
 
-    so the error q_t - x_t = r_{t-1} - r_t telescopes: its mean over T steps is (r_0 - r_T)/T,
-    i.e. no bias even for a biased rounding Q (floor), at the price of a larger per-step error.
-    Applied over a whole teacher-forced sequence (forward_chunked), it is the same as quantizing
-    step by step in decode. If `stats` is a dict, error moments are accumulated into it."""
-    qmax = 2 ** (bits - 1) - 1
-    delta = absmax / qmax
-    rnd = _round(mode)
+    def __call__(self, name, p, quant=None, cfg=None, curves=None, **extra) -> dict:
+        t0 = time.time()
+        fh = forward_hidden(cfg or self.cfg, p, self.ids, quant)
+        kl, d = kl_dnll_per_position(self.p, self.fh0, fh, self.ids, p_pert=p)
+        row = {"config": name, **extra, "positions": int(kl.shape[1]), "mean_dnll": float(d.mean()),
+               "mean_kl": float(kl.mean()),
+               **{f"mean_kl_{a}_{b}": float(kl[:, a:b].mean()) for a, b in ((0, 512), (512, 2048), (2048, 4096))
+                  if b <= kl.shape[1]}}
+        if curves is not None:
+            curves += curve_rows(kl, d, **{k: v for k, v in extra.items() if k == "model"}, config=name)
+        print(f"  {name:58s} ΔNLL {row['mean_dnll']:+.4f}  KL {row['mean_kl']:.4f}  ({time.time() - t0:.0f}s)", flush=True)
+        return row
 
-    def fn(x):
-        xn = np.array(x.astype(mx.float32), dtype=np.float64)
-        q, r = np.empty_like(xn), np.zeros(xn.shape[::2])
-        for t in range(xn.shape[1]):
-            v = xn[:, t] + r
-            q[:, t] = np.clip(rnd(v / delta), -qmax, qmax) * delta
-            r = v - q[:, t]
-        if stats is not None:
-            accumulate_error(stats, q - xn, delta)
-        return mx.array(q.astype(np.float32))
-    return fn
-
-
-def per_token_fq(bits: int):
-    """Symmetric b-bit RTN with one dynamic scale per token: absmax over the last (channel) axis."""
-    qmax = 2 ** (bits - 1) - 1
-
-    def fn(x):
-        delta = mx.maximum(mx.max(mx.abs(x), axis=-1, keepdims=True), 1e-30) / qmax
-        return mx.clip(mx.round(x / delta), -qmax, qmax) * delta
-    return fn
-
-
-def ef_per_token_fq(bits: int):
-    """Error feedback (as ef_fq) with a per-token scale: v_t = x_t + r_{t-1}, Δ_t = absmax(v_t)/qmax,
-    q_t = RTN(v_t; Δ_t), r_t = v_t - q_t."""
-    qmax = 2 ** (bits - 1) - 1
-
-    def fn(x):
-        xn = np.array(x.astype(mx.float32), dtype=np.float64)
-        q, r = np.empty_like(xn), np.zeros(xn.shape[::2])
-        for t in range(xn.shape[1]):
-            v = xn[:, t] + r
-            d = np.maximum(np.abs(v).max(-1, keepdims=True), 1e-30) / qmax
-            q[:, t] = np.clip(np.round(v / d), -qmax, qmax) * d
-            r = v - q[:, t]
-        return mx.array(q.astype(np.float32))
-    return fn
-
-
-def with_stats(fn, delta: float, stats: dict):
-    """Wrap a fake quant so the error (q - x) moments per channel are accumulated in `stats`."""
-    def wrapped(x):
-        q = fn(x)
-        accumulate_error(stats, np.array(q, np.float64) - np.array(x.astype(mx.float32), np.float64), delta)
-        return q
-    return wrapped
-
-
-def accumulate_error(stats: dict, err: np.ndarray, delta: float) -> None:
-    """Per-channel sums of err/Δ and (err/Δ)² over all leading axes (batch, position)."""
-    e = (err / delta).reshape(-1, err.shape[-1])
-    stats["n"] = stats.get("n", 0) + e.shape[0]
-    stats["s1"] = stats.get("s1", 0) + e.sum(0)
-    stats["s2"] = stats.get("s2", 0) + (e ** 2).sum(0)
-
-
-def error_summary(stats_by_layer: dict) -> dict:
-    """Per-channel bias (mean error) and std, in units of the quant step Δ, summarized over every
-    (layer, channel): mean |bias|, rms bias, mean std."""
-    biases, stds = [], []
-    for s in stats_by_layer.values():
-        mean = s["s1"] / s["n"]
-        biases.append(mean)
-        stds.append(np.sqrt(np.maximum(s["s2"] / s["n"] - mean ** 2, 0)))
-    b, sd = np.concatenate(biases), np.concatenate(stds)
-    return {"bias_mean_abs_delta": float(np.abs(b).mean()), "bias_rms_delta": float(np.sqrt((b ** 2).mean())),
-            "std_mean_delta": float(sd.mean()), "channels": int(b.size)}
-
-
-def calib_absmax(cfg, p, calib, slices, prec=QUANT_PREC) -> dict:
-    """Per-layer absmax of each in_proj slice over the calibration windows: {(layer, slice): float}."""
-    rec = {}
-    M.forward_chunked(cfg, p, mx.array(calib), prec=prec, record=rec, logits=False)
-    bounds = np.cumsum([0] + cfg.split_sizes)
-    idx = {n: i for i, n in enumerate(M.IN_PROJ_SLICES)}
-    return {(i, s): float(mx.abs(rec[f"backbone.layers.{i}.mixer.in_proj.out0"][..., int(bounds[idx[s]]):int(bounds[idx[s] + 1])]).max())
-            for i in range(cfg.n_layer) for s in slices}
-
-
-# --------------------------------------------------------------------------------------
-# Output
-# --------------------------------------------------------------------------------------
 
 def write_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -230,4 +159,32 @@ def write_csv(path: Path, rows: list[dict]) -> None:
         w = csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))
         w.writeheader()
         w.writerows(rows)
+    print(f"wrote {path}")
+
+
+SURFACE, INK, INK2, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#c9c8c2", "#e8e7e3"
+BLUE = {300: "#6da7ec", 450: "#2a78d6", 550: "#1c5cab", 700: "#0d366b"}
+
+
+def plt():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as pyplot
+    return pyplot
+
+
+def style(ax) -> None:
+    ax.set_facecolor(SURFACE)
+    ax.grid(True, color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color(MUTED)
+    ax.tick_params(colors=INK2, labelsize=9)
+
+
+def save(fig, path: Path, dpi: int = 160) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor=SURFACE)
     print(f"wrote {path}")

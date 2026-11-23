@@ -29,10 +29,6 @@ import torch.nn.functional as F
 from mamba3.config import Config  # noqa: F401  (re-exported for callers)
 
 
-# --------------------------------------------------------------------------------------
-# Weights
-# --------------------------------------------------------------------------------------
-
 def load_model(weights_dir: str | Path, dtype: torch.dtype = torch.float32):
     """Return (Config, {checkpoint_key: tensor in `dtype`})."""
     weights_dir = Path(weights_dir)
@@ -42,10 +38,6 @@ def load_model(weights_dir: str | Path, dtype: torch.dtype = torch.float32):
     params["lm_head.weight"] = params["backbone.embedding.weight"]  # tied
     return cfg, params
 
-
-# --------------------------------------------------------------------------------------
-# Decode state
-# --------------------------------------------------------------------------------------
 
 @dataclass
 class LayerState:
@@ -71,10 +63,6 @@ class LayerState:
 def init_states(cfg: Config, batch: int = 1, dtype: torch.dtype = torch.float32) -> list[LayerState]:
     return [LayerState.zeros(cfg, batch, dtype) for _ in range(cfg.n_layer)]
 
-
-# --------------------------------------------------------------------------------------
-# Building blocks
-# --------------------------------------------------------------------------------------
 
 def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
     """RMSNorm over the last dim (layer_norm.py:270-280, layernorm_gated.py:28-30)."""
@@ -140,16 +128,12 @@ def _rec(record: dict | None, name: str, value: torch.Tensor) -> None:
         record.setdefault(name, []).append(value.detach().clone())
 
 
-# --------------------------------------------------------------------------------------
-# Mamba-3 mixer: one token
-# --------------------------------------------------------------------------------------
-
 def mixer_step(cfg: Config, p: dict, prefix: str, u: torch.Tensor, st: LayerState,
                record: dict | None = None, in_proj_hook=None) -> torch.Tensor:
     """One Mamba-3 token update. u: (B, d_model). Updates `st` in place, returns (B, d_model).
 
     in_proj_hook: optional fn(name, tensor) -> tensor applied to the in_proj output (used by
-    eval/angle_drift.py to round it to bf16 as CUDA does). None = the plain fp32 reference.
+    eval/angles.py to round it to bf16 as CUDA does). None = the plain fp32 reference.
     """
     Bsz = u.shape[0]
     H, P, N, G, R = cfg.nheads, cfg.headdim, cfg.d_state, cfg.ngroups, cfg.mimo_rank
@@ -215,10 +199,6 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: torch.Tensor, st: LayerStat
     _rec(record, f"{prefix}.out_proj.out0", out)
     return out
 
-
-# --------------------------------------------------------------------------------------
-# Block / model: one token
-# --------------------------------------------------------------------------------------
 
 def gated_mlp(p: dict, prefix: str, h: torch.Tensor, record: dict | None = None) -> torch.Tensor:
     """fc2(y * silu(gate)) with (y, gate) = fc1(h).chunk(2) (mlp.py:29-34)."""

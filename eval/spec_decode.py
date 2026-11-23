@@ -1,33 +1,16 @@
-"""Real low-bit drafts (mx.quantize / mx.quantized_matmul) and a speculative-decoding cost model.
+"""Real low-bit drafts and a greedy speculative-decoding cost model, native_bf16, SISO and MIMO 187M.
 
-    python -m eval.draft_bench heads   # item 8: block / embedding / lm_head bit widths
-    python -m eval.draft_bench spec    # item 11: verify cost, acceptance, expected ms/token
+    python -m eval.spec_decode heads   # blocks W4 g64 with embedding / lm_head at bf16 / W4 / W8 (tied or untied)
+    python -m eval.spec_decode spec    # draft = W8 / W4 config, target = bf16: simulated ms/token
 
-All native_bf16 (bf16 weights and activations), SISO and MIMO 187M, MLX g64 affine weights.
-
-heads: configs of real quantized weights (M.quantize_params): blocks at W4 g64 with the embedding /
-  lm_head at bf16 (tied), W4 (tied), W8 (tied), or embedding W4 + lm_head W8 (untied storage of the
-  same matrix), and W8 everything. Per config: stored weight MB, bytes read per decode token,
-  compiled decode ms/token (eval/bench.py:bench_decode, 256 tokens after a 128-token prefill), and
-  vs the bf16 model on 2 WikiText-103 test windows of 2048 (chunked prefill): mean KL(bf16 || q),
-  ΔNLL, top-1 agreement; each model scored with its own lm_head.
-
-spec: greedy speculative decoding, target = the bf16 model, drafts = the W8 / W4 configs above.
-  One round with k drafted tokens: the draft takes k compiled steps (from the last committed token
-  x_t) proposing d_1..d_k; the target verifies with one forward of the k + 1 tokens x_t, d_1..d_k
-  from its cache (logits for all k + 1 next positions). With a accepted (leading agreements), the
-  round commits a + 1 tokens (the target's correction or, if a = k, its bonus token). State
-  rollback (an SSM's state cannot be un-stepped): if a < k the target recomputes its state over
-  the a + 1 committed inputs from the pre-round cache (a forward of a + 1 tokens; a step if a = 0);
-  the draft keeps per-step state snapshots (free), plus one extra step to consume d_k if a = k.
-  Cost per round = (k + [a = k]) t_draft + t_fwd(k + 1) + [a < k] t_fwd(a + 1).
-  Timings: t_fwd(1) = the compiled step; t_fwd(n >= 2) = the faster of the eager chunked forward and
-  an mx.compile'd chunked forward (forward_chunked(layer_eval=False)) of n tokens from a 128-token
-  cache, median of 30. Acceptance: 8 WikiText prompts of 128 tokens, 128 greedy target tokens each
-  (compiled step); the draft, teacher-forced on prompt + target tokens, agrees at position t iff its
-  argmax equals the target's token (with greedy decoding this is exactly what the draft would have
-  proposed after the committed prefix). The rounds are simulated on these agreement sequences
-  (no i.i.d. assumption); the i.i.d. formula with α = mean agreement is reported next to it.
+heads: per config, stored MB, bytes read per decode token, compiled decode ms/token, and KL / ΔNLL /
+  top-1 vs bf16 on 2 x 2048 test windows (each model scored with its own lm_head).
+spec: one round with k drafted tokens costs (k + [a = k]) t_draft + t_fwd(k + 1) + [a < k] t_fwd(a + 1)
+  for a accepted: an SSM state cannot be un-stepped, so on a rejection the target recomputes its
+  state over the a + 1 committed tokens from the pre-round cache. t_fwd(n) is the faster of the
+  eager and the compiled chunked forward of n tokens from a 128-token cache. Acceptance comes from
+  128 greedy target tokens after 8 prompts (the draft, teacher-forced, agrees at t iff its argmax is
+  the target's token); rounds are simulated on those sequences, the i.i.d. formula is reported too.
 """
 
 from __future__ import annotations
@@ -41,21 +24,34 @@ import mlx.core as mx
 import numpy as np
 
 from eval.bench import bench_decode, weight_bytes
-from eval.common import windows, write_csv, write_json
-from eval.phase3_bench import quality
+from eval.common import MODELS, kl_dnll_per_position, windows, write_csv, write_json
 from mamba3 import model as M
+from mamba3.quant import quantize_params
 
 PREC = M.NATIVE_BF16
-MODELS = ("siso-187m", "mimo-187m")
+
+
+def quality(cfg_ref, p_ref, cfg, p, ev) -> dict:
+    fh0, _, _ = M.forward_chunked(cfg_ref, p_ref, mx.array(ev), prec=PREC, logits=False)
+    fh, _, _ = M.forward_chunked(cfg, p, mx.array(ev), prec=PREC, logits=False)
+    kl, d = kl_dnll_per_position(p_ref, fh0, fh, ev, p_pert=p)   # each model with its own lm_head
+    agree = []
+    for c0 in range(0, ev.shape[1] - 1, 512):
+        c1 = min(c0 + 512, ev.shape[1] - 1)
+        a = mx.argmax(M._lin(fh0[:, c0:c1], p_ref["lm_head.weight"], M.FP32), axis=-1)
+        bb = mx.argmax(M._lin(fh[:, c0:c1], p["lm_head.weight"], M.FP32), axis=-1)
+        agree.append(np.array(a == bb))
+    return {"kl_vs_full": float(kl.mean()), "dnll_vs_full": float(d.mean()),
+            "top1_agreement_vs_full": float(np.concatenate(agree, axis=1).mean())}
 
 
 def configs(p) -> list[tuple[str, dict]]:
     return [("bf16", p),
-            ("W4 blocks, emb/lm_head bf16 (tied)", M.quantize_params(p, embedding=False)),
-            ("W4 blocks, emb/lm_head W4 (tied)", M.quantize_params(p)),
-            ("W4 blocks, emb/lm_head W8 (tied)", M.quantize_params(p, embedding_bits=8)),
-            ("W4 blocks, emb W4 + lm_head W8 (untied)", M.quantize_params(p, embedding_bits=4, lm_head_bits=8)),
-            ("W8 all (tied)", M.quantize_params(p, bits=8))]
+            ("W4 blocks, emb/lm_head bf16 (tied)", quantize_params(p, embedding=False)),
+            ("W4 blocks, emb/lm_head W4 (tied)", quantize_params(p)),
+            ("W4 blocks, emb/lm_head W8 (tied)", quantize_params(p, embedding_bits=8)),
+            ("W4 blocks, emb W4 + lm_head W8 (untied)", quantize_params(p, embedding_bits=4, lm_head_bits=8)),
+            ("W8 all (tied)", quantize_params(p, bits=8))]
 
 
 def main_heads(args):
@@ -80,10 +76,6 @@ def main_heads(args):
                                                         "quality": "2 x 2048 WikiText-103 test, chunked, vs bf16"}, "rows": rows})
     write_csv(args.out / "draft_heads.csv", rows)
 
-
-# ======================================================================================
-# spec
-# ======================================================================================
 
 def _flat(cache):
     return [a for st in cache for a in st.arrays()]

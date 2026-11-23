@@ -1,25 +1,11 @@
-"""Baseline latency / memory benchmark for the MLX model. Nothing is optimized yet.
+"""Latency / memory benchmark of the MLX model.
 
-    python -m eval.bench [--models siso-187m mimo-187m] [--precisions native_bf16 ...] [--out results/]
+    python -m eval.bench [--models siso-187m mimo-187m] [--precisions native_bf16 fp32 native_fp16 cuda_bf16]
 
-Measures, per precision policy:
-  * prefill latency (forward_chunked(logits="last")) at L = 128, 1024, 4096: the model computes
-    logits for the last position only, as a prefill needs (full (L, vocab) fp32 logits at 4096
-    would be 2.1 GB). Median of N_PREFILL_REPS after one warmup run.
-  * prefill via the step loop (forward_loop) at L = 128, for reference.
-  * decode: per-token latency of `step` (greedy argmax fed back, mx.eval every token), median over
-    256 tokens after 16 warmup tokens, from a 128-token prefill; eager and mx.compile'd
-    (M.compile_step).
-  * peak memory (mx.get_peak_memory, reset before each measurement).
-  * weight bytes by component, from the stored dtypes. lm_head is tied to the embedding, so it is
-    the same bytes: not counted twice in the total. Per decode token, the full matrix is read once,
-    by lm_head (the embedding gather reads one row). "decode bytes/token" = everything except
-    that one gathered row; effective bandwidth = decode bytes/token / median latency.
-  * analytic FLOPs per decode token (2 per multiply-add): Linears (in_proj, out_proj, MLP, lm_head)
-    and the SSM core (state update + readout + MIMO projections), to compare SISO with MIMO.
-Models: weights/<model>-mlx for each --models entry. Policies: native_bf16 (the default baseline),
-fp32, native_fp16. cuda_bf16 is fp32 compute plus
-emulated rounding, so it measures emulation overhead, not bf16 speed (opt in with --precisions).
+Per (model, precision): chunked prefill at 128 / 1024 / 4096 (last-position logits only) and the
+step loop at 128; decode ms/token (median of 256 after 16 warmup, from a 128-token prefill), eager
+and compiled; peak memory; weight bytes; analytic decode FLOPs. cuda_bf16 is fp32 compute plus
+emulated rounding, so it measures emulation overhead, not bf16 speed.
 """
 
 from __future__ import annotations
@@ -141,9 +127,9 @@ def bench_decode(cfg, p, prec, prompt_len=128, compiled=False) -> dict:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--models", nargs="+", default=["siso-187m"])
+    ap.add_argument("--models", nargs="+", default=["siso-187m", "mimo-187m"])
     ap.add_argument("--out", type=Path, default=Path("results"))
-    ap.add_argument("--precisions", nargs="+", default=["native_bf16", "fp32", "native_fp16"])
+    ap.add_argument("--precisions", nargs="+", default=["native_bf16"])
     args = ap.parse_args()
 
     report = {"system": system_info(), "baseline": args.precisions[0],
@@ -152,7 +138,7 @@ def main():
         for name in args.precisions:
             run_one(report, model, name)
     args.out.mkdir(parents=True, exist_ok=True)
-    out = args.out / f"bench_{datetime.now():%Y%m%d_%H%M%S}.json"
+    out = args.out / "bench.json"
     out.write_text(json.dumps(report, indent=2))
     print(f"wrote {out}")
 

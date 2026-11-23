@@ -1,39 +1,28 @@
-"""Quality baselines: WikiText-103 perplexity and lm-eval-harness zero-shot accuracy, MLX model.
+"""WikiText-103 perplexity and lm-eval-harness zero-shot accuracy for the MLX model.
 
-    python -m eval.quality ppl       [--models siso-187m mimo-187m] [--precisions native_bf16 fp32]
-    python -m eval.quality zeroshot  [--models ...] [--precision native_bf16] [--limit N]
+    python -m eval.quality ppl        # ppl over 2048-token windows; ppl vs position in 4096-token windows
+    python -m eval.quality zeroshot   # lambada_openai, hellaswag, piqa, arc_easy/challenge, winogrande
+    python -m eval.quality compare    # zeroshot vs the paper's Table 3 (180M rows)
 
-ppl: WikiText-103 test (raw, concatenated, Llama-3.1 tokenizer; 288,936 tokens). Perplexity over
-  non-overlapping windows of 2048 (BOS + 2047 tokens, the training context): exp(mean NLL) over
-  every predicted token. Perplexity vs position: non-overlapping windows of 4096 (BOS + 4095),
-  NLL per position averaged over windows, in 256-token bins (bins past 2048 are beyond the
-  training context). Token-level perplexity, so not comparable to word-level WikiText numbers.
-
-zeroshot: lm-eval-harness tasks lambada_openai, hellaswag, piqa, arc_easy, arc_challenge,
-  winogrande (0-shot, the harness's default metrics; acc and acc_norm both reported), through
-  MLXMamba3LM below. Per request: BOS + context + continuation, tokenized as lm-eval's HF wrapper
-  does (trailing context whitespace moved into the continuation; continuation tokens = encode(
-  context + continuation)[len(encode(context)):]); left-truncated to 2048 tokens. Each request is
-  scored as one full sequence from scratch, batched with others of similar length (right padding,
-  exact for a causal model; <= 4096 tokens per batch); lm_head only at continuation positions.
-  (An earlier version resumed continuations from a cached context state; a 1-token chunked call
-  from a cache hung the GPU, see mamba3/model.py:forward_chunked.)
-
-Outputs: results/quality_ppl.json (+ _bins.csv), results/quality_zeroshot_<model>_<precision>.json.
+Token-level perplexity (Llama-3.1 tokenizer), not comparable to word-level WikiText numbers.
+Zero-shot requests are tokenized as lm-eval's HF wrapper does and each is scored from scratch
+(a 1-token chunked call from a cached state hung the GPU, see M.forward_chunked).
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import time
-from collections import defaultdict
 from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 
-from eval.common import nll_per_position, tokenizer, wikitext_ids, write_csv, write_json
+
+from eval.common import (INK, INK2, MODELS, MUTED, SURFACE, all_windows, nll_per_position, plt, save, style,
+                         tokenizer, wikitext_ids, write_csv, write_json)
 from mamba3 import model as M
 
 MAX_LEN = 2048
@@ -41,17 +30,7 @@ TOKENS_PER_BATCH = 4096      # bounds memory (MIMO swapped at 16k tokens per bat
 TASKS = ["lambada_openai", "hellaswag", "piqa", "arc_easy", "arc_challenge", "winogrande"]
 
 
-# ======================================================================================
-# Perplexity
-# ======================================================================================
-
-def _windows_all(win: int, bos: int) -> np.ndarray:
-    ids, k = wikitext_ids(), win - 1
-    n = len(ids) // k
-    return np.array([[bos] + list(ids[j * k:(j + 1) * k]) for j in range(n)], dtype=np.int32)
-
-
-def _nll(cfg, p, prec, wins, batch: int) -> np.ndarray:
+def window_nll(cfg, p, prec, wins, batch: int) -> np.ndarray:
     out = []
     for b0 in range(0, len(wins), batch):
         ids = wins[b0:b0 + batch]
@@ -63,15 +42,15 @@ def _nll(cfg, p, prec, wins, batch: int) -> np.ndarray:
 def main_ppl(args):
     mx.set_cache_limit(2 * 2**30)
     bos = tokenizer().bos_token_id
-    w2048, w4096 = _windows_all(2048, bos), _windows_all(4096, bos)
+    w2048, w4096 = all_windows(2048, bos), all_windows(4096, bos)
     results, bins = {}, []
     for model in args.models:
         for pname in args.precisions:
             prec = M.PRECISIONS[pname]
             cfg, p = M.load_model(f"weights/{model}-mlx", prec=prec)
             t0 = time.time()
-            n2 = _nll(cfg, p, prec, w2048, 2)     # small batches: MIMO's rank-expanded intermediates
-            n4 = _nll(cfg, p, prec, w4096, 1)     # at batch 8 x 2048 swap on a 24 GB machine
+            n2 = window_nll(cfg, p, prec, w2048, 2)     # small batches: MIMO's rank-expanded intermediates
+            n4 = window_nll(cfg, p, prec, w4096, 1)     # at batch 8 x 2048 swap on a 24 GB machine
             key = f"{model}/{pname}"
             pos = n4.mean(0)                                     # (4095,) position t predicts token t+1
             edges = list(range(0, 4096, 256))
@@ -96,12 +75,8 @@ def main_ppl(args):
 
 
 def plot_ppl(bins, path: Path):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from eval.angle_drift import INK, INK2, MUTED, SURFACE, _style
-    fig, ax = plt.subplots(figsize=(9, 4), facecolor=SURFACE)
-    _style(ax)
+    fig, ax = plt().subplots(figsize=(9, 4), facecolor=SURFACE)
+    style(ax)
     colors = {"siso-187m": "#2a78d6", "mimo-187m": "#e07a2b"}
     for (model, prec) in dict.fromkeys((b["model"], b["precision"]) for b in bins):
         pts = [b for b in bins if b["model"] == model and b["precision"] == prec]
@@ -113,13 +88,8 @@ def plot_ppl(bins, path: Path):
     ax.set_ylabel("perplexity per 256-token bin", color=INK2)
     ax.set_title("WikiText-103 test perplexity vs position", color=INK, loc="left", fontsize=11)
     ax.legend(frameon=False, fontsize=9, labelcolor=INK2)
-    fig.savefig(path, dpi=160, bbox_inches="tight", facecolor=SURFACE)
-    print(f"wrote {path}")
+    save(fig, path)
 
-
-# ======================================================================================
-# lm-eval-harness wrapper
-# ======================================================================================
 
 def make_lm(model: str, prec_name: str, params: tuple | None = None):
     from lm_eval.api.model import LM
@@ -218,17 +188,56 @@ def main_zeroshot(args):
             print(f"[{model}] {t}: " + ", ".join(f"{k} {v:.4f}" for k, v in res[t].items() if "stderr" not in k))
 
 
+# Mamba-3 (arXiv 2603.15569) Table 3, 180M rows, from the PDF text layer (p. 12). The paper used
+# lm-eval v0.4.3 (Appendix D); we use 0.4.13.
+PAPER_TABLE3_180M = {
+    "siso-187m": {"lambada_ppl": 37.7, "lambada_acc": 32.5, "hellaswag_acc_norm": 40.8, "piqa_acc": 66.1,
+                  "arc_easy_acc": 61.5, "arc_challenge_acc_norm": 27.9, "winogrande_acc": 52.0},
+    "mimo-187m": {"lambada_ppl": 32.1, "lambada_acc": 34.0, "hellaswag_acc_norm": 41.0, "piqa_acc": 66.7,
+                  "arc_easy_acc": 60.6, "arc_challenge_acc_norm": 27.7, "winogrande_acc": 52.9},
+}
+# (our metric name) -> (lm-eval task, metric key, scale to the paper's units)
+METRICS = {
+    "lambada_ppl": ("lambada_openai", "perplexity", 1.0),
+    "lambada_acc": ("lambada_openai", "acc", 100.0),
+    "hellaswag_acc_norm": ("hellaswag", "acc_norm", 100.0),
+    "piqa_acc": ("piqa", "acc", 100.0),
+    "arc_easy_acc": ("arc_easy", "acc", 100.0),
+    "arc_challenge_acc_norm": ("arc_challenge", "acc_norm", 100.0),
+    "winogrande_acc": ("winogrande", "acc", 100.0),
+}
+
+
+def main_compare(args):
+    rows = []
+    for model, paper in PAPER_TABLE3_180M.items():
+        res = json.load(open(args.out / f"quality_zeroshot_{model}_native_bf16.json"))["results"]
+        for name, (task, key, scale) in METRICS.items():
+            ours, se = res[task][f"{key},none"] * scale, res[task][f"{key}_stderr,none"] * scale
+            rows.append({"model": model, "precision": "native_bf16", "metric": name, "ours": round(ours, 2),
+                         "ours_stderr": round(se, 2), "paper": paper[name], "diff": round(ours - paper[name], 2),
+                         "diff_in_stderr": round((ours - paper[name]) / se, 2)})
+            print(f"{model:10s} {name:24s} ours {ours:6.2f} ± {se:4.2f}  paper {paper[name]:5.1f}  "
+                  f"diff {ours - paper[name]:+5.2f} ({(ours - paper[name]) / se:+.1f} se)")
+    write_csv(args.out / "quality_zeroshot_vs_paper.csv", rows)
+    write_json(args.out / "quality_zeroshot_vs_paper.json", {
+        "meta": {"paper": "arXiv 2603.15569 Table 3 (PDF text layer, p. 12), 180M rows, 100B FineWeb-Edu tokens",
+                 "paper_protocol": "zero-shot, LM Evaluation Harness v0.4.3 (Appendix D)",
+                 "ours": "lm_eval 0.4.13, num_fewshot 0, native_bf16 (eval/quality.py)",
+                 "not_compared": ["FW-Edu ppl", "OpenBookQA", "Average"]}, "rows": rows})
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("study", choices=["ppl", "zeroshot"])
-    ap.add_argument("--models", nargs="+", default=["siso-187m", "mimo-187m"])
+    ap.add_argument("study", choices=["ppl", "zeroshot", "compare"])
+    ap.add_argument("--models", nargs="+", default=list(MODELS))
     ap.add_argument("--precisions", nargs="+", default=["native_bf16", "fp32"])
     ap.add_argument("--precision", default="native_bf16")
     ap.add_argument("--tasks", nargs="+", default=TASKS)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--out", type=Path, default=Path("results"))
     args = ap.parse_args()
-    {"ppl": main_ppl, "zeroshot": main_zeroshot}[args.study](args)
+    {"ppl": main_ppl, "zeroshot": main_zeroshot, "compare": main_compare}[args.study](args)
 
 
 if __name__ == "__main__":

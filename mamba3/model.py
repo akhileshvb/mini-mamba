@@ -1,24 +1,9 @@
-"""Mamba-3 (SISO and MIMO) in MLX.
+"""Mamba-3 (SISO and MIMO) in MLX. Mirrors mamba3/reference_torch.py: same function names, params
+keyed by the checkpoint keys, same `record` names; § numbers refer to docs/mamba3_math.md.
 
-Mirrors mamba3/reference_torch.py 1:1: same function names, same params dict keyed by the
-original checkpoint keys, same `record` names. See docs/mamba3_math.md for the equations; the
-section numbers (§) in comments refer to it.
-
-SISO is the R = 1 case of the same code (no mimo_x/z/o params = ones, as CUDA's step() uses).
-
-Differences from the torch reference, all deliberate:
-  * Functional cache. `LayerState` is a frozen dataclass of four mx.arrays and every function
-    returns a NEW state instead of mutating. A snapshot for rollback is just keeping a reference
-    to the old cache (a tuple of LayerState).
-  * `Precision`: one explicit numeric policy. FP32; NATIVE_BF16 / NATIVE_FP16 (weights and Linears
-    natively in low precision, states fp32); CUDA_BF16 (fp32 compute with bf16 rounding emulated
-    where the official CUDA code rounds).
-  * `QuantConfig`: named fake-quant hook points (weights, in_proj slices, state writes).
-  * Two prefill paths: `forward_loop` (step by step, correct by construction) and
-    `forward_chunked` (chunked parallel scan).
-
-Entry points: `load_model`, `init_cache`, `step` (= model_step), `forward` (= forward_chunked),
-`forward_loop`, `forward_chunked`.
+SISO is the R = 1 case (no mimo_x/z/o params = ones, as CUDA's step() uses). The cache is
+functional (every call returns a new tuple of LayerState). Prefill: `forward_loop` (step by step)
+or `forward_chunked` (chunked scan, = `forward`); decode: `step` / `compile_step`.
 """
 
 from __future__ import annotations
@@ -37,10 +22,6 @@ F32, BF16 = mx.float32, mx.bfloat16
 IN_PROJ_SLICES = ("z", "x", "B", "C", "dd_dt", "dd_A", "trap", "angles")
 STATE_FIELDS = ("angle", "ssm", "k", "v")
 
-
-# --------------------------------------------------------------------------------------
-# Precision policy
-# --------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Precision:
@@ -136,35 +117,12 @@ class QWeight:
         return out.reshape(*idx.shape, self.shape[1])
 
 
-def quantize_params(params: dict, bits: int = 4, group_size: int = 64, embedding: bool = True,
-                    embedding_bits: int | None = None, lm_head_bits: int | None = None) -> dict:
-    """Real low-bit weights: every 2-D block matrix as a QWeight via mx.quantize at `bits`;
-    scales/biases in the matrix's current dtype. The embedding: at `embedding_bits` (default `bits`)
-    if `embedding`, else kept. lm_head: tied to the embedding unless `lm_head_bits` is given, in which
-    case it is stored separately (untied storage of the same values) at lm_head_bits."""
-    def qw(v, b):
-        wq, sc, bi = mx.quantize(v, group_size=group_size, bits=b)
-        return QWeight(wq, sc, bi, group_size, b, tuple(v.shape))
-    out = {}
-    for k, v in params.items():
-        if k == "lm_head.weight" or isinstance(v, QWeight) or v.ndim != 2:
-            out[k] = v
-        elif k == "backbone.embedding.weight":
-            out[k] = qw(v, embedding_bits or bits) if embedding else v
-        else:
-            out[k] = qw(v, bits)
-    emb = params["backbone.embedding.weight"]
-    out["lm_head.weight"] = out["backbone.embedding.weight"] if lm_head_bits is None else qw(emb, lm_head_bits)
-    mx.eval([a for v in out.values() for a in ((v.wq, v.scales, v.biases) if isinstance(v, QWeight) else (v,))])
-    return out
-
-
 RESIDUAL_ROT = "backbone.residual_rot"
 
 
 def embed(p: dict, ids: mx.array) -> mx.array:
     """Embedding gather. With an online residual rotation Q (p[RESIDUAL_ROT], fp32, orthogonal;
-    eval/deploy.py) the residual stream runs in the rotated basis: h = E[id] Q here, and lm_head
+    mamba3/quant.py) the residual stream runs in the rotated basis: h = E[id] Q here, and lm_head
     rotates back (x Qᵀ) before norm_f, so the embedding and lm_head stay one tied matrix."""
     w = p["backbone.embedding.weight"]
     h = w.rows(ids) if isinstance(w, QWeight) else w[ids]
@@ -190,10 +148,6 @@ def wrap_angle(a: mx.array) -> mx.array:
     return a - TWO_PI * mx.floor(a / TWO_PI)
 
 
-# --------------------------------------------------------------------------------------
-# Quantization hook points
-# --------------------------------------------------------------------------------------
-
 FakeQuant = Callable[[mx.array], mx.array]
 
 
@@ -204,7 +158,7 @@ class QuantConfig:
     `rules` is an ordered list of (glob pattern, fn); the first pattern matching a point name
     wins. Point names:
       weights:        the checkpoint key, e.g. "backbone.layers.3.mixer.in_proj.weight"
-                      (applied once by `quantize_weights`; the tied lm_head uses the embedding)
+                      (applied by `quantize_weights`; the tied lm_head uses the embedding)
       in_proj slices: "<mixer prefix>.in_proj.<slice>", slice in IN_PROJ_SLICES,
                       e.g. "backbone.layers.3.mixer.in_proj.angles"
       Linear inputs:  "<mixer prefix>.in_proj.input", "<mixer prefix>.out_proj.input",
@@ -242,10 +196,6 @@ def quantize_weights(params: dict, quant: QuantConfig | None) -> dict:
     return out
 
 
-# --------------------------------------------------------------------------------------
-# Weights
-# --------------------------------------------------------------------------------------
-
 def cast_params(params: dict, prec: Precision) -> dict:
     """Store the 2-D weight matrices in prec.dtype. Everything else stays fp32. Re-ties lm_head."""
     out = {k: (v.astype(prec.dtype) if v.ndim == 2 and k != "lm_head.weight" else v) for k, v in params.items()}
@@ -253,26 +203,20 @@ def cast_params(params: dict, prec: Precision) -> dict:
     return out
 
 
-def load_model(weights_dir: str | Path = "weights/siso-187m-mlx", quant: QuantConfig | None = None,
-               prec: Precision = FP32):
+def load_model(weights_dir: str | Path = "weights/siso-187m-mlx", prec: Precision = FP32):
     """Return (Config, {checkpoint_key: mx.array}) from mamba3/convert.py output.
 
-    Every value is first upcast exactly to fp32 (the checkpoint is bf16). Weight fake-quant, if any,
-    is applied in fp32. Then the 2-D weight matrices are stored in prec.dtype (cast_params). The
-    four params CUDA keeps in fp32 (dt_bias, B_bias, C_bias, D) hold the same bf16-representable values.
+    Values are upcast exactly to fp32 (the checkpoint is bf16), then the 2-D matrices are stored in
+    prec.dtype. dt_bias, B_bias, C_bias, D stay fp32, as in CUDA.
     """
     weights_dir = Path(weights_dir)
     cfg = Config.from_json(weights_dir / "config.json")
     params = {k: v.astype(F32) for k, v in mx.load(str(weights_dir / "model.safetensors")).items()}
     params["lm_head.weight"] = params["backbone.embedding.weight"]  # tied
-    params = cast_params(quantize_weights(params, quant), prec)
+    params = cast_params(params, prec)
     mx.eval(params)
     return cfg, params
 
-
-# --------------------------------------------------------------------------------------
-# Decode cache
-# --------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class LayerState:
@@ -310,10 +254,6 @@ def write_state(prefix: str, st: LayerState, prec: Precision, quant: QuantConfig
                     v=_bf16(st.v, prec.kv_state).astype(prec.kv_dtype))
     return LayerState(*(fq(quant, f"{prefix}.state.{f}", a) for f, a in zip(STATE_FIELDS, st.arrays())))
 
-
-# --------------------------------------------------------------------------------------
-# Building blocks
-# --------------------------------------------------------------------------------------
 
 def rms_norm(x: mx.array, weight: mx.array, eps: float) -> mx.array:
     """RMSNorm over the last dim, always computed (and returned) in fp32
@@ -404,7 +344,7 @@ def _rec(record: dict | None, name: str, value: mx.array) -> None:
 
 
 def x_rotation(p: dict, prefix: str) -> tuple[mx.array | None, bool]:
-    """Optional per-head orthogonal rotation of x along headdim (eval/wquant.py, Hadamard study).
+    """Optional per-head orthogonal rotation of x along headdim (mamba3/quant.py:x_rotate).
 
     If p has "<prefix>.x_rot" (P x P orthogonal Hm), in_proj's x rows were replaced offline by
     Hmᵀ W_h per head, so the x slice comes out as x' = x Hm (its activation quant point sees x').
@@ -416,7 +356,7 @@ def x_rotation(p: dict, prefix: str) -> tuple[mx.array | None, bool]:
 
 
 def state_dim_rotation(p: dict, prefix: str, t: mx.array, which: str) -> mx.array:
-    """Optional orthogonal rotation Hd of a subset D of the state dims of B / C (eval/state_rot.py).
+    """Optional orthogonal rotation Hd of a subset D of the state dims of B / C (mamba3/quant.py:state_dim_rotate).
 
     Offline: in_proj's B / C rows for the dims in D were replaced by Hdᵀ W_D, B_bias / C_bias by
     bias_D Hd, and B_norm / C_norm weights set to 1 on D. RMSNorm's rms is invariant under Hd, so
@@ -432,10 +372,6 @@ def state_dim_rotation(p: dict, prefix: str, t: mx.array, which: str) -> mx.arra
     tp = mx.concatenate([tp[..., :nd] @ Mw, tp[..., nd:]], axis=-1)
     return mx.take(tp, p[f"{prefix}.bc_inv"], axis=-1)
 
-
-# --------------------------------------------------------------------------------------
-# Mamba-3 mixer: one token
-# --------------------------------------------------------------------------------------
 
 def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
                prec: Precision = FP32, quant: QuantConfig | None = None, phase: str = "step",
@@ -526,10 +462,6 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
     return out, new
 
 
-# --------------------------------------------------------------------------------------
-# Block / model: one token
-# --------------------------------------------------------------------------------------
-
 def gated_mlp(p: dict, prefix: str, h: mx.array, prec: Precision = FP32,
               record: dict | None = None, quant: QuantConfig | None = None) -> mx.array:
     """fc2(y * silu(gate)) with (y, gate) = fc1(h).chunk(2) (mlp.py:29-34). Shape-agnostic.
@@ -614,7 +546,7 @@ def compile_step(cfg: Config, p: dict, prec: Precision = FP32, quant: QuantConfi
     The params, precision and quant config are fixed at compile time (captured as constants).
     mx.compile traces arrays, lists and tuples, not dataclasses, so the cache crosses the boundary
     flattened (4 arrays per layer). Quant hooks must be mx ops (no host round trips). Same math as
-    `step`; compilation may fuse elementwise kernels (tests/test_mlx.py checks it against step)."""
+    `step`; compilation may fuse elementwise kernels (tests/test_mlx_parity.py checks it against step)."""
     nf = len(STATE_FIELDS)
 
     def flat_step(token, *arrays):
@@ -630,10 +562,6 @@ def compile_step(cfg: Config, p: dict, prec: Precision = FP32, quant: QuantConfi
         return fh, (lg if logits else None), new
     return fn
 
-
-# --------------------------------------------------------------------------------------
-# Prefill, path 1: loop over steps
-# --------------------------------------------------------------------------------------
 
 def _stack_record(per_tok: dict, record: dict) -> None:
     for name, vals in per_tok.items():
@@ -667,10 +595,6 @@ def forward_loop(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | None 
         _stack_record(per_tok, record)
     return mx.stack(hiddens, axis=1), (mx.stack(all_logits, axis=1) if logits else None), cache
 
-
-# --------------------------------------------------------------------------------------
-# Prefill, path 2: chunked parallel scan
-# --------------------------------------------------------------------------------------
 
 def _same_token_qk(q: mx.array, k: mx.array) -> mx.array:
     """Per-token R x R dot products q_r·k_r'. q, k: (..., R, N) -> (..., R, R).
@@ -808,7 +732,7 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     if x_rotated:
         y_r = y_r @ xrot.T
     y_r = y_r * silu(up(z, zp, 2))
-    if record is not None:   # each rank's term of the down-projection (eval/rank_study.py)
+    if record is not None:   # each rank's term of the down-projection (eval/rank.py contrib)
         _rec(record, f"{prefix}.rank_out", y_r if op is None else y_r * op)
     y = y_r[:, :, 0] if op is None else mx.sum(y_r * op, axis=2)       # (B, L, H, P)
     y = _bf16(y, prec.act).reshape(Bsz, L, H * P)
