@@ -1,0 +1,385 @@
+model,config,position,kl,dnll
+siso-187m,"W4 RTN, vocab bf16 | weight-only",128.0,0.10625804390568305,0.15966617176309228
+siso-187m,"W4 RTN, vocab bf16 | weight-only",384.0,0.11141178074120717,0.1239672009833157
+siso-187m,"W4 RTN, vocab bf16 | weight-only",640.0,0.11886938705017158,0.1368621690198779
+siso-187m,"W4 RTN, vocab bf16 | weight-only",896.0,0.111350298596534,0.12940715393051505
+siso-187m,"W4 RTN, vocab bf16 | weight-only",1152.0,0.11949404182900114,0.11662310967221856
+siso-187m,"W4 RTN, vocab bf16 | weight-only",1408.0,0.1271005268577312,0.1417860253714025
+siso-187m,"W4 RTN, vocab bf16 | weight-only",1664.0,0.10814037124290454,0.1180396000854671
+siso-187m,"W4 RTN, vocab bf16 | weight-only",1920.0,0.11550347323410648,0.10364671237766743
+siso-187m,"W4 RTN, vocab bf16 | weight-only",2176.0,0.11222844887872441,0.13105086097493768
+siso-187m,"W4 RTN, vocab bf16 | weight-only",2432.0,0.12903939776441042,0.13882751250639558
+siso-187m,"W4 RTN, vocab bf16 | weight-only",2688.0,0.12791889332820006,0.15083070984110236
+siso-187m,"W4 RTN, vocab bf16 | weight-only",2944.0,0.12234025580970709,0.11683576321229339
+siso-187m,"W4 RTN, vocab bf16 | weight-only",3200.0,0.12583163013513854,0.13241212954744697
+siso-187m,"W4 RTN, vocab bf16 | weight-only",3456.0,0.1282470872073489,0.08483688393607736
+siso-187m,"W4 RTN, vocab bf16 | weight-only",3712.0,0.1355183614804787,0.12426382070407271
+siso-187m,"W4 RTN, vocab bf16 | weight-only",3968.0,0.13044729025581248,0.13833556324243546
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",128.0,0.041742760232235554,0.05773702869191766
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",384.0,0.04011108240190708,0.06156866764649749
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",640.0,0.041395052132116916,0.046058560721576214
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",896.0,0.03725970113117327,0.020428156945854425
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",1152.0,0.035003890415567174,0.05674509517848492
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",1408.0,0.04106568877088712,0.05505636055022478
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",1664.0,0.03585536804300471,0.04842830216512084
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",1920.0,0.03654792350648606,0.037129930686205626
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",2176.0,0.03612874680938383,0.04353698482736945
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",2432.0,0.03840438611209862,0.07198491180315614
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",2688.0,0.03933800406963428,0.04421741981059313
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",2944.0,0.041542568496531374,0.0528843286447227
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",3200.0,0.038960352722149594,0.05138667766004801
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",3456.0,0.03954441571451639,0.04105910751968622
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",3712.0,0.03906039597371613,0.025364713743329048
+siso-187m,"W4 GPTQ, vocab bf16 | weight-only",3968.0,0.03950114298051233,0.06564609846100211
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",128.0,0.040853223565466834,0.036308784037828445
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",384.0,0.03716792808054237,0.03756286110728979
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",640.0,0.03800295477330451,0.03308601211756468
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",896.0,0.03455956683419359,0.02125083887949586
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",1152.0,0.036523109232982076,0.04521525930613279
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",1408.0,0.043416833482751827,0.04499788815155625
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",1664.0,0.03482713386775771,0.0280475290492177
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",1920.0,0.03895117509787838,0.03300329763442278
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",2176.0,0.034986796658555974,0.04344143718481064
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",2432.0,0.04001517335882809,0.04569905996322632
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",2688.0,0.0387517355839293,0.03790818573907018
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",2944.0,0.03667099113054384,0.03426687978208065
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",3200.0,0.038146426091540064,0.047045344952493906
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",3456.0,0.03801480094713838,0.05711934994906187
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",3712.0,0.03816095494909888,0.03736962750554085
+siso-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",3968.0,0.0375923279196293,0.05282449722290039
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",128.0,0.042201139052629344,0.040668075904250145
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",384.0,0.03806382651227125,0.04529094556346536
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",640.0,0.038608662620379874,0.04210264887660742
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",896.0,0.0356094778875935,0.02557533560320735
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1152.0,0.038049103409213636,0.050940129440277815
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1408.0,0.04427231316372371,0.0571798630990088
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1664.0,0.03532740750409147,0.03468966577202082
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1920.0,0.03840288195903163,0.03338745841756463
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2176.0,0.037403349781634176,0.04694496560841799
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2432.0,0.04164842224919241,0.04845927096903324
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2688.0,0.038387396628976944,0.04448562813922763
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2944.0,0.03911468809624896,0.03818201972171664
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3200.0,0.04021978553572225,0.04835340892896056
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3456.0,0.039393752082251154,0.06393177201971412
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3712.0,0.03871881571490299,0.04086613189429045
+siso-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3968.0,0.03785856061017334,0.053286910988390446
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",128.0,0.04213603597156279,0.03324754908680916
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",384.0,0.038170189267042076,0.0354269053786993
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",640.0,0.038718406937643834,0.03129705972969532
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",896.0,0.0357278751251453,0.01964893378317356
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",1152.0,0.03774603007240174,0.0455137062817812
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",1408.0,0.04491410268297358,0.0462293503805995
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",1664.0,0.03579776436376392,0.02775021782144904
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",1920.0,0.040423667409204,0.033028928097337484
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",2176.0,0.03650133901689934,0.043952735140919685
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",2432.0,0.04148886701642418,0.04596819542348385
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",2688.0,0.04009072439841077,0.03627426736056805
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",2944.0,0.037846474562022614,0.035367319360375404
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",3200.0,0.039508771596841186,0.0493252114392817
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",3456.0,0.039146808923511855,0.05510989762842655
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",3712.0,0.03907185564745319,0.039309101179242134
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",3968.0,0.03884533598784046,0.05480298399925232
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",128.0,0.25533637501530393,0.26655711932107806
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",384.0,0.23197343901739487,0.2606079299002886
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",640.0,0.23119818310025408,0.2555658230558038
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",896.0,0.23951241613745822,0.2738884901627898
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",1152.0,0.22264119135405203,0.23195862118154764
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",1408.0,0.2591763544743486,0.24306766595691442
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",1664.0,0.23751063736916933,0.2296301550231874
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",1920.0,0.22292571382843107,0.2527982401661575
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",2176.0,0.24067327876343825,0.23236828250810504
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",2432.0,0.2641554095415941,0.31041869800537825
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",2688.0,0.24862755969958528,0.24193941382691264
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",2944.0,0.2590213573617408,0.24814567482098937
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",3200.0,0.2342908491487634,0.26110945362597704
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",3456.0,0.24659583451852995,0.2819016599096358
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",3712.0,0.23668927006328033,0.2554961945861578
+siso-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",3968.0,0.22624280439868016,0.2518438990227878
+siso-187m,"W4 RTN, vocab W8 | weight-only",128.0,0.10785247359531525,0.15686554741114378
+siso-187m,"W4 RTN, vocab W8 | weight-only",384.0,0.11235205520320335,0.12254367442801595
+siso-187m,"W4 RTN, vocab W8 | weight-only",640.0,0.11991908105500926,0.13587136939167976
+siso-187m,"W4 RTN, vocab W8 | weight-only",896.0,0.11268626820312022,0.12746795220300555
+siso-187m,"W4 RTN, vocab W8 | weight-only",1152.0,0.12073190908328435,0.11678676260635257
+siso-187m,"W4 RTN, vocab W8 | weight-only",1408.0,0.12813245410058016,0.1425800253637135
+siso-187m,"W4 RTN, vocab W8 | weight-only",1664.0,0.1090261460538482,0.11767170345410705
+siso-187m,"W4 RTN, vocab W8 | weight-only",1920.0,0.11651831050583183,0.10305793210864067
+siso-187m,"W4 RTN, vocab W8 | weight-only",2176.0,0.11357932319070407,0.1314797503873706
+siso-187m,"W4 RTN, vocab W8 | weight-only",2432.0,0.13004086812104632,0.13915976183488965
+siso-187m,"W4 RTN, vocab W8 | weight-only",2688.0,0.128888925318833,0.14940750831738114
+siso-187m,"W4 RTN, vocab W8 | weight-only",2944.0,0.1234404349644933,0.11827663518488407
+siso-187m,"W4 RTN, vocab W8 | weight-only",3200.0,0.1265914681964979,0.13392834598198533
+siso-187m,"W4 RTN, vocab W8 | weight-only",3456.0,0.12888561385392805,0.08242547232657671
+siso-187m,"W4 RTN, vocab W8 | weight-only",3712.0,0.136810309431727,0.1267028939910233
+siso-187m,"W4 RTN, vocab W8 | weight-only",3968.0,0.13132338923638542,0.13996202312409878
+siso-187m,"W3 RTN, vocab bf16 | weight-only",128.0,0.5398458983113414,0.5701994206756353
+siso-187m,"W3 RTN, vocab bf16 | weight-only",384.0,0.5264600802802306,0.5124053619801998
+siso-187m,"W3 RTN, vocab bf16 | weight-only",640.0,0.5925068288181592,0.6199896675534546
+siso-187m,"W3 RTN, vocab bf16 | weight-only",896.0,0.5256685667357033,0.5482757575809956
+siso-187m,"W3 RTN, vocab bf16 | weight-only",1152.0,0.6044860751295893,0.5874102311208844
+siso-187m,"W3 RTN, vocab bf16 | weight-only",1408.0,0.6371212110233273,0.6654736394993961
+siso-187m,"W3 RTN, vocab bf16 | weight-only",1664.0,0.5537259928259957,0.5392517861910164
+siso-187m,"W3 RTN, vocab bf16 | weight-only",1920.0,0.5527005482195761,0.5228300117887557
+siso-187m,"W3 RTN, vocab bf16 | weight-only",2176.0,0.6313717902800988,0.6157767353579402
+siso-187m,"W3 RTN, vocab bf16 | weight-only",2432.0,0.6566063340933965,0.662175920791924
+siso-187m,"W3 RTN, vocab bf16 | weight-only",2688.0,0.6726710202475772,0.6550586214289069
+siso-187m,"W3 RTN, vocab bf16 | weight-only",2944.0,0.6976420718124245,0.6267203078605235
+siso-187m,"W3 RTN, vocab bf16 | weight-only",3200.0,0.7186752123191695,0.6144776404835284
+siso-187m,"W3 RTN, vocab bf16 | weight-only",3456.0,0.6617945676972568,0.568632937502116
+siso-187m,"W3 RTN, vocab bf16 | weight-only",3712.0,0.7059878006448344,0.6887769280001521
+siso-187m,"W3 RTN, vocab bf16 | weight-only",3968.0,0.6832978230067397,0.669659583363682
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",128.0,0.22916013829967596,0.21135526336729527
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",384.0,0.2068400953598939,0.20391830848529935
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",640.0,0.20545785859714272,0.21541323838755488
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",896.0,0.19320818990865973,0.1725878305733204
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",1152.0,0.21886848083254407,0.2063619433902204
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",1408.0,0.2548869926263535,0.23501081764698029
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",1664.0,0.19234294733091417,0.19066932750865817
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",1920.0,0.21100912110992454,0.21027442906051874
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",2176.0,0.19714599490048457,0.1661671781912446
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",2432.0,0.2090332293572814,0.18879680382087827
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",2688.0,0.21657319546051212,0.21621952205896378
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",2944.0,0.19996816677547713,0.15727555379271507
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",3200.0,0.20661941270574857,0.17900255601853132
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",3456.0,0.20472704040714973,0.12253889534622431
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",3712.0,0.20561168330465307,0.23602167144417763
+siso-187m,"W3 GPTQ, vocab bf16 | weight-only",3968.0,0.21225231159101554,0.17748832749202847
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",128.0,0.19775350567360306,0.17990824254229665
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",384.0,0.18637839630775943,0.1731956317089498
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",640.0,0.19234726392690504,0.22137157106772065
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",896.0,0.17321165897681112,0.1532637127675116
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",1152.0,0.17682682112405868,0.17136064916849136
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",1408.0,0.22056342958271102,0.20629787724465132
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",1664.0,0.17443571356599819,0.18941820971667767
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",1920.0,0.18135363014192762,0.17923994781449437
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",2176.0,0.16869031283523128,0.18426806200295687
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",2432.0,0.19457821835966982,0.19663530541583896
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",2688.0,0.18565674841634916,0.1918749175965786
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",2944.0,0.18528645221037365,0.19036809168756008
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",3200.0,0.19853654042775304,0.17713304236531258
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",3456.0,0.1879694098464597,0.15458791889250278
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",3712.0,0.18003249137221644,0.18403357733041048
+siso-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",3968.0,0.18391876690684228,0.21742874570190907
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",128.0,0.20184797123363296,0.19690250465646386
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",384.0,0.19048792076478094,0.19811335438862443
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",640.0,0.19339768917848232,0.22594771580770612
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",896.0,0.17405903688378999,0.1610338636673987
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1152.0,0.1791831829038908,0.18332733679562807
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1408.0,0.21851919075086812,0.18708988465368748
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1664.0,0.18153776770498808,0.1932980720885098
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1920.0,0.1859047624518837,0.16774259926751256
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2176.0,0.17658847165317582,0.2068592570722103
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2432.0,0.20550007323057962,0.21845122799277306
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2688.0,0.18575528136801722,0.18543467298150063
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2944.0,0.18642012243142148,0.19061243580654263
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3200.0,0.19475964309431504,0.18228485668078065
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3456.0,0.19451798302699785,0.17104038037359715
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3712.0,0.18956350807256683,0.16063200403004885
+siso-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3968.0,0.19107858549734402,0.23291471460834146
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",128.0,0.19839099203721844,0.1757253441028297
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",384.0,0.1873349058828353,0.17127603199332952
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",640.0,0.19336345434322766,0.22019018977880478
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",896.0,0.17390564263445185,0.15107747493311763
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",1152.0,0.1778905398744004,0.1715802103281021
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",1408.0,0.22195163899127124,0.20788834849372506
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",1664.0,0.17502146338225089,0.18844504514709115
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",1920.0,0.18173023668600763,0.17787695582956076
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",2176.0,0.16954050109033147,0.18404245097190142
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",2432.0,0.1952806529335902,0.1964164231903851
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",2688.0,0.18565440987143234,0.1897443849593401
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",2944.0,0.1857552803678928,0.19087200239300728
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",3200.0,0.1994461984947975,0.17926048953086138
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",3456.0,0.18899998407724183,0.15224555740132928
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",3712.0,0.18065303954089984,0.18583764042705297
+siso-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",3968.0,0.18480186578766222,0.2186524556018412
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",128.0,0.09427678507327641,0.08941541984677315
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",384.0,0.09258764085525328,0.13021566858515143
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",640.0,0.10730791450876609,0.117402961011976
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",896.0,0.09165683592830831,0.12116688815876842
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",1152.0,0.0999989072677625,0.14340466214343905
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",1408.0,0.09967526627685253,0.09571439912542701
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",1664.0,0.0921232139676551,0.10333421127870679
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",1920.0,0.0995452903613927,0.09568963060155511
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",2176.0,0.09305888623626757,0.07769140601158142
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",2432.0,0.09674130801807568,0.07227461831644177
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",2688.0,0.09886117439047037,0.10193266486749053
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",2944.0,0.1053648201017019,0.1598885920830071
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",3200.0,0.10771422529504093,0.147212581243366
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",3456.0,0.11610728346684596,0.17383959190919995
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",3712.0,0.10926581842598893,0.1059015030041337
+mimo-187m,"W4 RTN, vocab bf16 | weight-only",3968.0,0.10407930413204625,0.08983177645131946
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",128.0,0.034105824785164884,0.014773254748433828
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",384.0,0.035828527116940734,0.028019112534821033
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",640.0,0.03625184539312443,0.029796897433698177
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",896.0,0.030299441828974594,0.027955435682088137
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",1152.0,0.03263455270539417,0.03127526352182031
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",1408.0,0.033551145675140503,0.03235055273398757
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",1664.0,0.029968587684420456,0.023859764449298382
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",1920.0,0.03228248834683145,0.03831484215334058
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",2176.0,0.03185802973010343,0.032279111444950104
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",2432.0,0.03146465235183671,0.03323244163766503
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",2688.0,0.03272241546979693,0.028149462770670652
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",2944.0,0.031214786673650963,0.01834620162844658
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",3200.0,0.03567929645496548,0.048607862554490566
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",3456.0,0.034953752195845844,0.044229766353964806
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",3712.0,0.03150526715055024,0.031173640862107277
+mimo-187m,"W4 GPTQ, vocab bf16 | weight-only",3968.0,0.030849299279084974,0.023043880239129066
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",128.0,0.03073119248723266,0.029018208384513855
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",384.0,0.028765412524141,0.014647569041699171
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",640.0,0.03436041523161837,0.033497259952127934
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",896.0,0.03002155789251626,0.007992036174982786
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",1152.0,0.029932866738981545,0.023103280924260616
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",1408.0,0.03436759134629197,0.035597026348114014
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",1664.0,0.030791273963048482,0.0408941856585443
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",1920.0,0.029550479333343205,0.012468879111111164
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",2176.0,0.02925380299733149,0.02985060168430209
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",2432.0,0.030188790420954792,0.0282604550011456
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",2688.0,0.029290556693535308,0.0350755057297647
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",2944.0,0.02950307007748343,0.04743986809626222
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",3200.0,0.03181807368159184,0.021631950046867132
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",3456.0,0.029730536668703067,0.024533565156161785
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",3712.0,0.02860968208707826,0.02555118501186371
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab bf16 | weight-only",3968.0,0.028985394182194035,0.01630388665944338
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",128.0,0.030864446211772645,0.029207766987383366
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",384.0,0.029061492752564533,0.015043407212942839
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",640.0,0.03535607476132885,0.03291633818298578
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",896.0,0.029629399948031487,0.007350459229201078
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1152.0,0.03011505306128548,0.021296704653650522
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1408.0,0.03354868419308943,0.03290289966389537
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1664.0,0.031661899674389815,0.034750605933368206
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1920.0,0.02994074808549385,0.020538310520350933
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2176.0,0.028968689503172662,0.03193512558937073
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2432.0,0.028587046160696072,0.03444176586344838
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2688.0,0.028541725695312437,0.03736609639599919
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2944.0,0.030779693560647026,0.038386765867471695
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3200.0,0.029680303114204776,0.018888519145548344
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3456.0,0.02978923449301618,0.02081392053514719
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3712.0,0.028245555762937524,0.01641450310125947
+mimo-187m,"W4 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3968.0,0.029770808351778477,0.017225246410816908
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",128.0,0.0312866052295,0.02954375697299838
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",384.0,0.029362586501475718,0.01757015474140644
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",640.0,0.03490886274011018,0.03653672942891717
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",896.0,0.030683243924400916,0.00980363879352808
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",1152.0,0.030483434367837958,0.02463969588279724
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",1408.0,0.035031327097324816,0.034510870929807425
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",1664.0,0.0314682321962767,0.04325005179271102
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",1920.0,0.03001430605616129,0.01375278690829873
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",2176.0,0.02984983607075975,0.029970234259963036
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",2432.0,0.03092880238601392,0.0305718295276165
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",2688.0,0.02982397348828414,0.03596483450382948
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",2944.0,0.02997135849252963,0.04878670442849398
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",3200.0,0.03224918391710219,0.022625518962740898
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",3456.0,0.030046425197653548,0.024289718363434076
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",3712.0,0.029087174811344152,0.027658244594931602
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W8 | weight-only",3968.0,0.02969815905346529,0.018010538537055254
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",128.0,0.20555545728981883,0.23863656958565116
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",384.0,0.17445561478337623,0.15193831222131848
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",640.0,0.19076406049421024,0.19618077063933015
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",896.0,0.18173904170901523,0.1583575438708067
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",1152.0,0.1732305860498009,0.13677259581163526
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",1408.0,0.17649246333392998,0.17763956217095256
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",1664.0,0.1778570631834242,0.1685654204338789
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",1920.0,0.16748960940525315,0.13830962823703885
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",2176.0,0.1889754987816019,0.18419936811551452
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",2432.0,0.1839313332218815,0.1908407243900001
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",2688.0,0.18182843042285413,0.186564055737108
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",2944.0,0.17757985353835082,0.22222253726795316
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",3200.0,0.18137097239826971,0.12883827975019813
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",3456.0,0.17198637198947075,0.14448605431243777
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",3712.0,0.16938304671680982,0.1474083005450666
+mimo-187m,"W4 GPTQ + residual Hadamard, vocab W4 | weight-only",3968.0,0.18522520548686394,0.18593262042850256
+mimo-187m,"W4 RTN, vocab W8 | weight-only",128.0,0.09562082301546582,0.09071295382454991
+mimo-187m,"W4 RTN, vocab W8 | weight-only",384.0,0.09312916266053861,0.1328566218726337
+mimo-187m,"W4 RTN, vocab W8 | weight-only",640.0,0.10752826864970899,0.12019769893959165
+mimo-187m,"W4 RTN, vocab W8 | weight-only",896.0,0.09290884225578111,0.12352518225088716
+mimo-187m,"W4 RTN, vocab W8 | weight-only",1152.0,0.10089786059626071,0.1452632457949221
+mimo-187m,"W4 RTN, vocab W8 | weight-only",1408.0,0.1005716547149813,0.09497460862621665
+mimo-187m,"W4 RTN, vocab W8 | weight-only",1664.0,0.09310035088515267,0.10610381234437227
+mimo-187m,"W4 RTN, vocab W8 | weight-only",1920.0,0.10041549868139032,0.09766212850809097
+mimo-187m,"W4 RTN, vocab W8 | weight-only",2176.0,0.09381774096468831,0.07835643831640482
+mimo-187m,"W4 RTN, vocab W8 | weight-only",2432.0,0.09781032487747998,0.07468330580741167
+mimo-187m,"W4 RTN, vocab W8 | weight-only",2688.0,0.09974474775284303,0.10289907455444336
+mimo-187m,"W4 RTN, vocab W8 | weight-only",2944.0,0.10573458206110331,0.161013871897012
+mimo-187m,"W4 RTN, vocab W8 | weight-only",3200.0,0.10835952680704963,0.1476105828769505
+mimo-187m,"W4 RTN, vocab W8 | weight-only",3456.0,0.11669464352466719,0.1735616927035153
+mimo-187m,"W4 RTN, vocab W8 | weight-only",3712.0,0.1101327584552152,0.10803897259756923
+mimo-187m,"W4 RTN, vocab W8 | weight-only",3968.0,0.10517978097380265,0.09166759578511119
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",128.0,0.37372284852767734,0.35354110272601247
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",384.0,0.38536531970294163,0.3787225098349154
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",640.0,0.4386793816961472,0.3719543991610408
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",896.0,0.39156499512876053,0.3803616911172867
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",1152.0,0.41929117753738865,0.39008020516484976
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",1408.0,0.46447536401984735,0.4898068169131875
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",1664.0,0.4161966977031284,0.42204949259757996
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",1920.0,0.40371473826439797,0.4101282465271652
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",2176.0,0.4145268414925596,0.40693917078897357
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",2432.0,0.45945457241572285,0.4692353503778577
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",2688.0,0.45400837949785,0.39254087675362825
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",2944.0,0.4536819412172406,0.4512840760871768
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",3200.0,0.47996835114736314,0.40492288395762444
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",3456.0,0.4545527173937387,0.4465576852671802
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",3712.0,0.4472307875091701,0.3858994063921273
+mimo-187m,"W3 RTN, vocab bf16 | weight-only",3968.0,0.45710310517482355,0.4837433169595897
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",128.0,0.16102158434165403,0.20064159575849771
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",384.0,0.1589324266422807,0.18904395075514913
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",640.0,0.174203028897864,0.12040266953408718
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",896.0,0.15466135662899205,0.12084499886259437
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",1152.0,0.1514771696557773,0.15686717722564936
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",1408.0,0.1885384183749892,0.1786902197636664
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",1664.0,0.15059880684358973,0.1269391872920096
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",1920.0,0.16154325234763256,0.15519052743911743
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",2176.0,0.14677740654282267,0.19033996341750026
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",2432.0,0.15782978379941426,0.17658635508269072
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",2688.0,0.1522778320546152,0.16299579478800297
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",2944.0,0.16382698603901247,0.13695932645350695
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",3200.0,0.17489759003316863,0.14986577257514
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",3456.0,0.17786968264567093,0.16165496036410332
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",3712.0,0.15487976688842764,0.11963946279138327
+mimo-187m,"W3 GPTQ, vocab bf16 | weight-only",3968.0,0.15213401434829166,0.15860272431746125
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",128.0,0.14995973210749725,0.14532556012272835
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",384.0,0.144833675922186,0.12523819785565138
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",640.0,0.1635229737852768,0.14701620675623417
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",896.0,0.1386836540435823,0.12760341446846724
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",1152.0,0.1439693338719934,0.11580011062324047
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",1408.0,0.16706135617103257,0.18706617411226034
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",1664.0,0.1342889654863768,0.1381253758445382
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",1920.0,0.14758154459502748,0.16959060775116086
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",2176.0,0.13849246432792484,0.09708998957648873
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",2432.0,0.14862484134810394,0.14636406442150474
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",2688.0,0.14499283652858352,0.15305086690932512
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",2944.0,0.1501684106885719,0.12786252237856388
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",3200.0,0.1510243787489003,0.1200586510822177
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",3456.0,0.15843137602649193,0.15667201532050967
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",3712.0,0.14804244664838961,0.1111065517179668
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab bf16 | weight-only",3968.0,0.14427943661800668,0.1300023589283228
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",128.0,0.1493523693564427,0.14640125120058656
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",384.0,0.1494419176304973,0.12853782810270786
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",640.0,0.15979469990691086,0.143244753126055
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",896.0,0.13811918437664872,0.12066214857622981
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1152.0,0.14442321621245213,0.12239679088816047
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1408.0,0.17496516392858297,0.19352609477937222
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1664.0,0.13404399934350408,0.11825682315975428
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",1920.0,0.14846772041476441,0.17955295462161303
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2176.0,0.14013440731427806,0.10458945157006383
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2432.0,0.15380577480167545,0.16055552894249558
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2688.0,0.14789363505570918,0.14999567391350865
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",2944.0,0.15219477282570892,0.1254909411072731
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3200.0,0.14557138995533592,0.12300329655408859
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3456.0,0.15858057265796077,0.15691132005304098
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3712.0,0.151287063373573,0.12566595943644643
+mimo-187m,"W3 GPTQ + residual Hadamard + x Hadamard, vocab bf16 | weight-only",3968.0,0.14539547443366985,0.13274584896862507
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",128.0,0.15116832486816634,0.14640947710722685
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",384.0,0.1455901459232649,0.12803814560174942
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",640.0,0.16414997272668685,0.1502428655512631
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",896.0,0.1391949527189027,0.12996735656633973
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",1152.0,0.14409827863859448,0.11731646070256829
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",1408.0,0.16705286665309416,0.18531832424923778
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",1664.0,0.13472707884236002,0.14090301701799035
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",1920.0,0.1480905852698129,0.17099869111552835
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",2176.0,0.1394264919318573,0.09791860962286592
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",2432.0,0.14969130013978038,0.14908649120479822
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",2688.0,0.14586105809362593,0.15444298600777984
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",2944.0,0.1507698043528336,0.12961684120818973
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",3200.0,0.15185330705259048,0.12108555529266596
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",3456.0,0.15958807335059078,0.15796281723305583
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",3712.0,0.14951852033396307,0.11411144956946373
+mimo-187m,"W3 GPTQ + residual Hadamard, vocab W8 | weight-only",3968.0,0.1450686298028785,0.13206237135455012

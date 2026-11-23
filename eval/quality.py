@@ -121,7 +121,7 @@ def plot_ppl(bins, path: Path):
 # lm-eval-harness wrapper
 # ======================================================================================
 
-def make_lm(model: str, prec_name: str):
+def make_lm(model: str, prec_name: str, params: tuple | None = None):
     from lm_eval.api.model import LM
 
     class MLXMamba3LM(LM):
@@ -130,7 +130,7 @@ def make_lm(model: str, prec_name: str):
         def __init__(self):
             super().__init__()
             self.prec = M.PRECISIONS[prec_name]
-            self.cfg, self.p = M.load_model(f"weights/{model}-mlx", prec=self.prec)
+            self.cfg, self.p = params if params is not None else M.load_model(f"weights/{model}-mlx", prec=self.prec)
             self.tok = tokenizer()
             self.bos = self.tok.bos_token_id
 

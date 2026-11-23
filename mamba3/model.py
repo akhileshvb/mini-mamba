@@ -159,9 +159,17 @@ def quantize_params(params: dict, bits: int = 4, group_size: int = 64, embedding
     return out
 
 
+RESIDUAL_ROT = "backbone.residual_rot"
+
+
 def embed(p: dict, ids: mx.array) -> mx.array:
+    """Embedding gather. With an online residual rotation Q (p[RESIDUAL_ROT], fp32, orthogonal;
+    eval/deploy.py) the residual stream runs in the rotated basis: h = E[id] Q here, and lm_head
+    rotates back (x Qᵀ) before norm_f, so the embedding and lm_head stay one tied matrix."""
     w = p["backbone.embedding.weight"]
-    return w.rows(ids) if isinstance(w, QWeight) else w[ids]
+    h = w.rows(ids) if isinstance(w, QWeight) else w[ids]
+    Q = p.get(RESIDUAL_ROT)
+    return h if Q is None else h.astype(F32) @ Q
 
 
 def _lin(x: mx.array, weight, prec: "Precision") -> mx.array:
@@ -407,6 +415,24 @@ def x_rotation(p: dict, prefix: str) -> tuple[mx.array | None, bool]:
     return xrot, xrot is not None and mimo_proj(p, prefix, "x") is None
 
 
+def state_dim_rotation(p: dict, prefix: str, t: mx.array, which: str) -> mx.array:
+    """Optional orthogonal rotation Hd of a subset D of the state dims of B / C (eval/state_rot.py).
+
+    Offline: in_proj's B / C rows for the dims in D were replaced by Hdᵀ W_D, B_bias / C_bias by
+    bias_D Hd, and B_norm / C_norm weights set to 1 on D. RMSNorm's rms is invariant under Hd, so
+    the elementwise norm weight w_D is applied here as the dense matrix Hdᵀ diag(w_D) Hd
+    ("<prefix>.<which>_norm_rot") on the permuted dims ("<prefix>.bc_perm" puts D first,
+    "<prefix>.bc_inv" undoes it). If D excludes the RoPE dims, q_D·k_D (and so every SSM output)
+    is unchanged; the state is then stored in the rotated basis along D."""
+    Mw = p.get(f"{prefix}.{which}_norm_rot")
+    if Mw is None:
+        return t
+    nd = Mw.shape[0]
+    tp = mx.take(t, p[f"{prefix}.bc_perm"], axis=-1)
+    tp = mx.concatenate([tp[..., :nd] @ Mw, tp[..., nd:]], axis=-1)
+    return mx.take(tp, p[f"{prefix}.bc_inv"], axis=-1)
+
+
 # --------------------------------------------------------------------------------------
 # Mamba-3 mixer: one token
 # --------------------------------------------------------------------------------------
@@ -451,6 +477,7 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
     C = _bf16(rms_norm(C, w("C_norm.weight"), cfg.bc_norm_eps), prec.act)
     _rec(record, f"{prefix}.B_norm.out0", B)
     _rec(record, f"{prefix}.C_norm.out0", C)
+    B, C = state_dim_rotation(p, prefix, B, "B"), state_dim_rotation(p, prefix, C, "C")
     B = mx.repeat(B, H // G, axis=2)                 # (B, R, H, N); head h uses group h // (H/G)
     C = mx.repeat(C, H // G, axis=2)
     k = B + w("B_bias").transpose(1, 0, 2)           # B_bias: (H, R, N) -> (R, H, N)
@@ -549,7 +576,10 @@ def lm_head(cfg: Config, p: dict, h: mx.array, res: mx.array, prec: Precision = 
 
     logits: True = every position; "last" = only the last position along axis -2 (for (B, L, D)
     input; shape (B, 1, V)); False = none. Logits are in prec.dtype."""
-    final_hidden = _bf16(rms_norm(norm_input(cfg, h + res, prec), p["backbone.norm_f.weight"], cfg.norm_eps), prec.act)
+    x = h + res
+    if RESIDUAL_ROT in p:
+        x = x @ p[RESIDUAL_ROT].T
+    final_hidden = _bf16(rms_norm(norm_input(cfg, x, prec), p["backbone.norm_f.weight"], cfg.norm_eps), prec.act)
     _rec(record, "lm_head.in0", final_hidden)
     out = None
     if logits:
@@ -704,6 +734,7 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     C = _bf16(rms_norm(C, w("C_norm.weight"), cfg.bc_norm_eps), prec.act)
     _rec(record, f"{prefix}.B_norm.out0", B)
     _rec(record, f"{prefix}.C_norm.out0", C)
+    B, C = state_dim_rotation(p, prefix, B, "B"), state_dim_rotation(p, prefix, C, "C")
     B = mx.repeat(B, H // G, axis=3)                                   # (B, L, R, H, N)
     C = mx.repeat(C, H // G, axis=3)
     k = B + w("B_bias").transpose(1, 0, 2)                             # (B, L, R, H, N)
