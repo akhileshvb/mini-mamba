@@ -21,12 +21,13 @@ def spec():
 
 
 
-# Open: the SISO-derived KL threshold. mean KL(golden || ours) on the 64 random-token decode
-# positions is 9.8e-4 vs the SISO random-token max 6.0e-4 (top-1 agreement 0.984 passes the SISO
-# min 0.969). MIMO's own reference vs golden on its random-token files is 6.9e-4 (len1024),
-# 7.9e-4 (len2048) and 9.6e-4 (len128, whose first 96 ids ARE the decode tokens), vs SISO's
-# 4.1-6.0e-4: in KL terms MIMO's CUDA path sits farther from exact than SISO's (while its relRMS
-# is lower), so the SISO threshold does not transfer. Non-strict xfail pending a decision.
-@pytest.mark.xfail(reason="MIMO random-token KL 9.8e-4 > SISO-derived 6.0e-4 (see comment)", strict=False)
+# Open: the MIMO-derived KL threshold (mimo_random_token_floor, max over forward_len{128,1024,2048}
+# last-32 logits of KL(golden || torch fp32 parallel) = 9.59e-4, len128) is 2% below this test's
+# 9.769e-4. That excess is CUDA noise at these 64 positions, not the step path: the exact fp32
+# parallel forward of the same 95 ids vs the same golden parallel_logits is also 9.769e-4
+# (scripts/mimo_golden_consistency.py), and top-1 agreement (0.984) passes. Non-strict xfail
+# pending a decision on whether the decode file's own parallel_logits join the floor set.
+@pytest.mark.xfail(reason="MIMO decode KL 9.769e-4 > MIMO forward-file floor 9.59e-4; the exact "
+                          "parallel forward is also 9.769e-4 here (see comment)", strict=False)
 def test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, spec, request):  # noqa: F811
     _suite.test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, spec, request)

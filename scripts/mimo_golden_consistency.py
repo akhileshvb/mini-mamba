@@ -12,6 +12,10 @@ The MIMO golden "decode" states are separate CUDA prefills of lengths 32, 33, 34
    increment error keeps the relative error flat with span length; a fixed offset in the
    length-32 run makes it shrink ~1/n. SISO is printed for comparison (its golden steps come from
    one run of the CUDA step kernel).
+3. KL noise floor of the decode file's parallel_logits: the exact fp32 parallel forward of
+   all_ids[:95] vs parallel_logits (positions 31..94), mean KL(golden || ours) and top-1. This is
+   the CUDA noise at the 64 positions tests/_golden_suite.py:test_05e checks (9.769e-4, the same
+   as the step path's 9.769e-4), next to the forward_len{128,1024,2048} last-32 floor (max 9.59e-4).
 """
 import math
 import sys
@@ -25,6 +29,7 @@ sys.path.insert(0, str(ROOT))
 
 from mamba3 import reference_torch as R  # noqa: E402
 from tests._checks import angle_rms, rel_rms  # noqa: E402
+from tests._golden_suite import kl_and_top1  # noqa: E402
 
 F = ("angle", "ssm", "k", "v")
 
@@ -68,7 +73,14 @@ def span_test(model, golden_file):
     return cfg, p, d
 
 
+def decode_kl_floor(cfg, p, d):
+    fh, _, _ = R.forward(cfg, p, torch.from_numpy(d["all_ids"][:, :95].astype(np.int64)), logits=False)
+    kl, top1 = kl_and_top1(fh[0, 31:95] @ p["lm_head.weight"].T, d["parallel_logits"])
+    print(f"3. exact fp32 parallel forward vs golden parallel_logits (64 decode positions): KL {kl:.4e}, top-1 {top1:.3f}")
+
+
 if __name__ == "__main__":
     cfg, p, d = span_test("mimo-187m", "decode_trimmed.npz")
     span_test("siso-187m", "decode_trimmed.npz")
     cross_steps(cfg, p, d)
+    decode_kl_floor(cfg, p, d)
