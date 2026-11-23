@@ -1,0 +1,154 @@
+{
+  "meta": {
+    "paper": "arXiv 2603.15569 Table 3 (PDF text layer, p. 12), 180M rows, 100B FineWeb-Edu tokens",
+    "paper_protocol": "zero-shot, LM Evaluation Harness v0.4.3 (Appendix D)",
+    "ours": "lm_eval 0.4.13, num_fewshot 0, native_bf16 (eval/quality.py)",
+    "not_compared": [
+      "FW-Edu ppl",
+      "OpenBookQA",
+      "Average"
+    ]
+  },
+  "rows": [
+    {
+      "model": "siso-187m",
+      "precision": "native_bf16",
+      "metric": "lambada_ppl",
+      "ours": 33.2,
+      "ours_stderr": 1.33,
+      "paper": 37.7,
+      "diff": -4.5,
+      "diff_in_stderr": -3.38
+    },
+    {
+      "model": "siso-187m",
+      "precision": "native_bf16",
+      "metric": "lambada_acc",
+      "ours": 34.83,
+      "ours_stderr": 0.66,
+      "paper": 32.5,
+      "diff": 2.33,
+      "diff_in_stderr": 3.52
+    },
+    {
+      "model": "siso-187m",
+      "precision": "native_bf16",
+      "metric": "hellaswag_acc_norm",
+      "ours": 40.56,
+      "ours_stderr": 0.49,
+      "paper": 40.8,
+      "diff": -0.24,
+      "diff_in_stderr": -0.49
+    },
+    {
+      "model": "siso-187m",
+      "precision": "native_bf16",
+      "metric": "piqa_acc",
+      "ours": 67.74,
+      "ours_stderr": 1.09,
+      "paper": 66.1,
+      "diff": 1.64,
+      "diff_in_stderr": 1.5
+    },
+    {
+      "model": "siso-187m",
+      "precision": "native_bf16",
+      "metric": "arc_easy_acc",
+      "ours": 63.17,
+      "ours_stderr": 0.99,
+      "paper": 61.5,
+      "diff": 1.67,
+      "diff_in_stderr": 1.69
+    },
+    {
+      "model": "siso-187m",
+      "precision": "native_bf16",
+      "metric": "arc_challenge_acc_norm",
+      "ours": 29.61,
+      "ours_stderr": 1.33,
+      "paper": 27.9,
+      "diff": 1.71,
+      "diff_in_stderr": 1.28
+    },
+    {
+      "model": "siso-187m",
+      "precision": "native_bf16",
+      "metric": "winogrande_acc",
+      "ours": 51.62,
+      "ours_stderr": 1.4,
+      "paper": 52.0,
+      "diff": -0.38,
+      "diff_in_stderr": -0.27
+    },
+    {
+      "model": "mimo-187m",
+      "precision": "native_bf16",
+      "metric": "lambada_ppl",
+      "ours": 31.77,
+      "ours_stderr": 1.25,
+      "paper": 32.1,
+      "diff": -0.33,
+      "diff_in_stderr": -0.26
+    },
+    {
+      "model": "mimo-187m",
+      "precision": "native_bf16",
+      "metric": "lambada_acc",
+      "ours": 34.48,
+      "ours_stderr": 0.66,
+      "paper": 34.0,
+      "diff": 0.48,
+      "diff_in_stderr": 0.73
+    },
+    {
+      "model": "mimo-187m",
+      "precision": "native_bf16",
+      "metric": "hellaswag_acc_norm",
+      "ours": 41.12,
+      "ours_stderr": 0.49,
+      "paper": 41.0,
+      "diff": 0.12,
+      "diff_in_stderr": 0.24
+    },
+    {
+      "model": "mimo-187m",
+      "precision": "native_bf16",
+      "metric": "piqa_acc",
+      "ours": 68.44,
+      "ours_stderr": 1.08,
+      "paper": 66.7,
+      "diff": 1.74,
+      "diff_in_stderr": 1.61
+    },
+    {
+      "model": "mimo-187m",
+      "precision": "native_bf16",
+      "metric": "arc_easy_acc",
+      "ours": 61.87,
+      "ours_stderr": 1.0,
+      "paper": 60.6,
+      "diff": 1.27,
+      "diff_in_stderr": 1.27
+    },
+    {
+      "model": "mimo-187m",
+      "precision": "native_bf16",
+      "metric": "arc_challenge_acc_norm",
+      "ours": 28.92,
+      "ours_stderr": 1.33,
+      "paper": 27.7,
+      "diff": 1.22,
+      "diff_in_stderr": 0.92
+    },
+    {
+      "model": "mimo-187m",
+      "precision": "native_bf16",
+      "metric": "winogrande_acc",
+      "ours": 50.36,
+      "ours_stderr": 1.41,
+      "paper": 52.9,
+      "diff": -2.54,
+      "diff_in_stderr": -1.81
+    }
+  ]
+}
