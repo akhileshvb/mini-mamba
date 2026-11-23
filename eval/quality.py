@@ -13,9 +13,11 @@ zeroshot: lm-eval-harness tasks lambada_openai, hellaswag, piqa, arc_easy, arc_c
   winogrande (0-shot, the harness's default metrics; acc and acc_norm both reported), through
   MLXMamba3LM below. Per request: BOS + context + continuation, tokenized as lm-eval's HF wrapper
   does (trailing context whitespace moved into the continuation; continuation tokens = encode(
-  context + continuation)[len(encode(context)):]); left-truncated to 2048 tokens. Requests sharing a
-  context are scored together: one chunked prefill of the context, then all its continuations as
-  one right-padded batch from that cached state (exact for a causal model).
+  context + continuation)[len(encode(context)):]); left-truncated to 2048 tokens. Each request is
+  scored as one full sequence from scratch, batched with others of similar length (right padding,
+  exact for a causal model; <= 4096 tokens per batch); lm_head only at continuation positions.
+  (An earlier version resumed continuations from a cached context state; a 1-token chunked call
+  from a cache hung the GPU, see mamba3/model.py:forward_chunked.)
 
 Outputs: results/quality_ppl.json (+ _bins.csv), results/quality_zeroshot_<model>_<precision>.json.
 """
@@ -35,6 +37,7 @@ from eval.common import nll_per_position, tokenizer, wikitext_ids, write_csv, wr
 from mamba3 import model as M
 
 MAX_LEN = 2048
+TOKENS_PER_BATCH = 4096      # bounds memory (MIMO swapped at 16k tokens per batch)
 TASKS = ["lambada_openai", "hellaswag", "piqa", "arc_easy", "arc_challenge", "winogrande"]
 
 
@@ -141,50 +144,52 @@ def make_lm(model: str, prec_name: str):
             whole, ctx = self._enc(context + continuation), self._enc(context)
             return [self.bos] + ctx, whole[len(ctx):]
 
-        def _logprobs(self, logits) -> mx.array:
-            lg = logits.astype(mx.float32)
-            return lg - mx.logsumexp(lg, axis=-1, keepdims=True)
-
-        def _score_group(self, ctx: list[int], conts: list[list[int]]):
-            """(sum logprob, is_greedy) per continuation, sharing one prefill of ctx."""
-            longest = max(len(c) for c in conts)
-            ctx = ctx[-(MAX_LEN - longest):] if len(ctx) + longest > MAX_LEN else ctx
-            _, last, cache = M.forward_chunked(self.cfg, self.p, mx.array([ctx]), prec=self.prec, logits="last")
-            first = self._logprobs(last[0, -1])                                  # predicts cont[0]
-            out = [None] * len(conts)
-            multi = [j for j, c in enumerate(conts) if len(c) > 1]
-            if multi:
-                L = max(len(conts[j]) for j in multi) - 1
-                ids = np.zeros((len(multi), L), np.int32)
-                for row, j in enumerate(multi):
-                    ids[row, :len(conts[j]) - 1] = conts[j][:-1]                  # right padding
-                batch_cache = tuple(M.LayerState(*(mx.repeat(a, len(multi), axis=0) for a in st.arrays()))
-                                    for st in cache)
-                _, lg, _ = M.forward_chunked(self.cfg, self.p, mx.array(ids), cache=batch_cache, prec=self.prec)
-                lp = self._logprobs(lg)                                           # (n, L, V)
-                mx.eval(lp)
-            mx.eval(first)
-            fnp = np.array(first)
-            for j, c in enumerate(conts):
-                total, greedy = float(fnp[c[0]]), bool(fnp.argmax() == c[0])
-                if len(c) > 1:
-                    row = np.array(lp[multi.index(j), :len(c) - 1])
-                    total += float(row[np.arange(len(c) - 1), c[1:]].sum())
-                    greedy = greedy and bool((row.argmax(-1) == np.array(c[1:])).all())
-                out[j] = (total, greedy)
+        def _score_batch(self, seqs: list[list[int]], n_conts: list[int]):
+            """seqs: full token sequences (BOS + context + continuation, >= 2 tokens), scored as one
+            right-padded batch from scratch (no cached state). Returns (sum logprob, is_greedy) of
+            the last n_conts[j] tokens of each. lm_head runs only at the continuation positions."""
+            L = max(len(s) for s in seqs)
+            ids = np.zeros((len(seqs), L), np.int32)
+            for j, s in enumerate(seqs):
+                ids[j, :len(s)] = s
+            fh, _, _ = M.forward_chunked(self.cfg, self.p, mx.array(ids), prec=self.prec, logits=False)
+            rows, b_idx, tgt = [], [], []
+            for j, (s, n) in enumerate(zip(seqs, n_conts)):
+                pos = list(range(len(s) - n - 1, len(s) - 1))          # position t predicts token t+1
+                b_idx += [j] * n
+                rows += pos
+                tgt += s[len(s) - n:]
+            h = fh[mx.array(b_idx), mx.array(rows)]                    # (total cont tokens, D)
+            lg = M._lin(h, self.p["lm_head.weight"], self.prec).astype(mx.float32)
+            lp = lg - mx.logsumexp(lg, axis=-1, keepdims=True)
+            tl = mx.take_along_axis(lp, mx.array(tgt)[:, None], axis=-1)[:, 0]
+            am = mx.argmax(lp, axis=-1)
+            mx.eval(tl, am)
+            tl, am, tgt = np.array(tl), np.array(am), np.array(tgt)
+            out, k = [], 0
+            for n in n_conts:
+                out.append((float(tl[k:k + n].sum()), bool((am[k:k + n] == tgt[k:k + n]).all())))
+                k += n
             return out
 
         def loglikelihood(self, requests, disable_tqdm: bool = False):
-            groups = defaultdict(list)
+            items = []
             for k, req in enumerate(requests):
                 ctx, cont = self._encode_pair(*req.args)
-                groups[tuple(ctx)].append((k, cont))
-            res, t0 = [None] * len(requests), time.time()
-            for n, (ctx, items) in enumerate(groups.items()):
-                for (k, _), r in zip(items, self._score_group(list(ctx), [c for _, c in items])):
+                seq = (ctx + cont)[-MAX_LEN:]
+                items.append((k, seq, min(len(cont), len(seq) - 1)))
+            items.sort(key=lambda it: len(it[1]))                     # similar lengths per batch
+            res, t0, done, b0 = [None] * len(requests), time.time(), 0, 0
+            while b0 < len(items):
+                L = len(items[min(b0 + 15, len(items) - 1)][1])
+                n = max(1, min(16, TOKENS_PER_BATCH // max(L, 1)))
+                batch = items[b0:b0 + n]
+                for (k, _, _), r in zip(batch, self._score_batch([s for _, s, _ in batch], [c for _, _, c in batch])):
                     res[k] = r
-                if n % 2000 == 0:
-                    print(f"  [{model}/{prec_name}] {n}/{len(groups)} contexts, {time.time() - t0:.0f}s", flush=True)
+                b0 += n
+                if b0 // 4000 > done:
+                    done = b0 // 4000
+                    print(f"  [{model}/{prec_name}] {b0}/{len(items)} requests, {time.time() - t0:.0f}s", flush=True)
             return res
 
         def loglikelihood_rolling(self, requests, disable_tqdm: bool = False):

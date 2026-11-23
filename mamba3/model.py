@@ -773,6 +773,11 @@ def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | No
     Same contract as forward_loop. chunk_size None = cfg.chunk_size (64 SISO, 16 MIMO, as CUDA).
     """
     Bsz, L = input_ids.shape
+    if L == 1:
+        # One token is a single step: use the step path (same math). A 1-token chunked call from a
+        # cached state hung the Metal GPU indefinitely (MLX 0.32.4, seen in eval/quality.py) and a
+        # repro attempt took the machine down; not reproduced further. Avoid the path entirely.
+        return forward_loop(cfg, p, input_ids, cache, prec, quant, record, logits)
     cache = init_cache(cfg, Bsz) if cache is None else cache
     per_call = {} if record is not None else None
     mixer = lambda *a: mixer_chunked(*a, chunk_size=chunk_size)  # noqa: E731
