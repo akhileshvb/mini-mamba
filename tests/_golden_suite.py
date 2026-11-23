@@ -2,10 +2,9 @@
 
 A test module binds this suite to an implementation by defining a module-scoped `backend`
 fixture returning an object with the interface below, then `from tests._golden_suite import *`.
-  - tests/test_reference_torch.py: the fp32 torch reference
-  - tests/test_mlx.py:             the MLX model under Precision CUDA_BF16
-The `spec` fixture picks the checkpoint and golden set (default SISO_SPEC). The *_mimo.py modules
-re-bind the same tests with spec = MIMO_SPEC.
+  - tests/test_reference_golden.py: the fp32 torch reference (TorchBackend below)
+  - tests/test_mlx_parity.py:       the MLX model under Precision CUDA_BF16
+Both run every test for SISO_SPEC and MIMO_SPEC (`spec_fixture`).
 
 Checks run in pipeline order, so the first failure localizes the bug:
   embedding -> layer-0 in_proj -> B/C norm -> layer-0 decode step 0 -> all layers, all
@@ -87,7 +86,7 @@ of lengths 33, 34, 48, 96, and step_logits == parallel_logits by construction. C
     the unwrapped angle is ~77 rad and a 0.4% relative (bf16-level) integration error is 0.34 rad;
     ssm, stored in the rotated frame, inherits it (17% raw). The fixed 5x EPS rad tier assumes
     SISO-sized angles. What a frame drift cannot change is ssm de-rotated by its own angle
-    (only relative angles θ_s - θ_t remain; see eval/angle_drift.py `offset`): that is asserted at
+    (only relative angles θ_s - θ_t remain; see eval/angles.py `offset`): that is asserted at
     5x EPS for both models ("ssm_unrot"); raw angle / ssm are info rows for MIMO.
   * The length-32 golden snapshot is unreliable (README "Golden data notes",
     scripts/mimo_golden_consistency.py): stepping our step() from it gives a 1-token angle error
@@ -116,7 +115,7 @@ import torch
 import torch.nn.functional as F
 
 from mamba3 import reference_torch as R
-from tests._checks import angle_rms, check, info, max_abs, rel_rms, unwrap_like
+from tests._checks import check, info, max_abs, rel_rms, unwrap_like
 
 ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = ROOT / "tests" / "golden" / "siso-187m"
@@ -159,17 +158,53 @@ MIMO_SPEC = GoldenSpec("mimo-187m", "prefill_snapshots", "random", False, (1,),
                        (("prefill", "step000", N_PROMPT, False), ("step000", "step001", N_PROMPT + 1, True)))
 
 
+class TorchBackend:
+    def __init__(self, weights: Path = SISO_SPEC.torch_weights):
+        self.cfg, self.p = R.load_model(weights)
+        self.name = "torch-fp32" if not self.cfg.is_mimo else f"torch-fp32-mimo{self.cfg.mimo_rank}"
+
+    def text_forward(self, ids):
+        rec = {}
+        final_hidden, logits, _ = R.forward(self.cfg, self.p, torch.from_numpy(ids), record=rec)
+        return rec, final_hidden, logits
+
+    def iso_in_proj(self, x):
+        return torch.from_numpy(x) @ self.p["backbone.layers.0.mixer.in_proj.weight"].T
+
+    def iso_norm(self, which, x):
+        return R.rms_norm(torch.from_numpy(x), self.p[f"backbone.layers.0.mixer.{which}_norm.weight"],
+                          self.cfg.bc_norm_eps)
+
+    def prefill(self, ids):
+        _, logits, states = R.forward(self.cfg, self.p, torch.from_numpy(ids))
+        return logits, states
+
+    def step(self, token, states):
+        states = [s.clone() for s in states]  # reference_torch mutates in place
+        _, logits = R.model_step(self.cfg, self.p, torch.from_numpy(token), states)
+        return logits, states
+
+    def forward(self, ids):
+        final_hidden, logits, _ = R.forward(self.cfg, self.p, torch.from_numpy(ids))
+        return final_hidden, logits
+
+
 def key(name: str) -> str:
     return name.replace(".", "__")
 
 
-# --------------------------------------------------------------------------------------
-# Fixtures (module scope: each expensive run happens once per binding module)
-# --------------------------------------------------------------------------------------
+def spec_fixture(mlx: bool = False):
+    """A module-scoped `spec` fixture over SISO and MIMO, skipping a model whose files are missing."""
+    @pytest.fixture(scope="module", params=[SISO_SPEC, MIMO_SPEC], ids=lambda s: s.model)
+    def spec(request):
+        s = request.param
+        if not (s.available() and (not mlx or s.available(mlx=True))):
+            pytest.skip(f"needs weights/{s.model}" + ("{,-mlx}" if mlx else "") + f" and tests/golden/{s.model}")
+        return s
+    return spec
 
-@pytest.fixture(scope="module")
-def spec():
-    return SISO_SPEC
+
+spec = spec_fixture()
 
 
 @pytest.fixture(scope="module")
@@ -332,18 +367,11 @@ def check_aggregated(name: str, rows: dict, metric: str, tol: float, assert_it: 
     info(f"{name}, worst single position (L{layer}, {lab})", metric, v)
 
 
-# --------------------------------------------------------------------------------------
-# 1. Embedding
-# --------------------------------------------------------------------------------------
 def test_01_embedding(backend, text):
     z, rec, _, _ = text
     check(f"[{backend.name}] embedding out", "maxabs",
           max_abs(rec["backbone.embedding.out0"], z[key("backbone.embedding.out0")]), 0.0)
 
-
-# --------------------------------------------------------------------------------------
-# 2. Layer-0 in_proj
-# --------------------------------------------------------------------------------------
 
 def test_02_layer0_in_proj(backend, text, floor):
     z, rec, _, _ = text
@@ -357,10 +385,6 @@ def test_02_layer0_in_proj(backend, text, floor):
     check(f"[{n}] L0 in_proj (own input)", "relRMS", rel_rms(rec[f"{pre}.in_proj.out0"], z[key(f"{pre}.in_proj.out0")]), floor["rel"])
 
 
-# --------------------------------------------------------------------------------------
-# 3. B_norm / C_norm
-# --------------------------------------------------------------------------------------
-
 @pytest.mark.parametrize("which", ["B", "C"])
 def test_03_layer0_bc_norm(backend, text, floor, which):
     z, rec, _, _ = text
@@ -371,10 +395,6 @@ def test_03_layer0_bc_norm(backend, text, floor, which):
     check(f"[{n}] L0 {which}_norm in (own)", "relRMS", rel_rms(rec[f"{pre}.in0"], z[key(f"{pre}.in0")]), floor["rel"])
     check(f"[{n}] L0 {which}_norm out (own)", "relRMS", rel_rms(rec[f"{pre}.out0"], z[key(f"{pre}.out0")]), floor["rel"])
 
-
-# --------------------------------------------------------------------------------------
-# 4. Decode states after one step from golden states
-# --------------------------------------------------------------------------------------
 
 def _cross_steps(backend, npz, spec, floor, layers):
     """One step() from golden states `src` on all_ids[tok], compared with golden `dst`, for every
@@ -407,10 +427,6 @@ def test_04_layer0_step0_from_golden_prefill(backend, decode_npz, floor, spec):
     """
     _cross_steps(backend, decode_npz, spec, floor, [0])
 
-
-# --------------------------------------------------------------------------------------
-# 5. All layers: prefill states, then all 64 free-running steps (states + logits)
-# --------------------------------------------------------------------------------------
 
 def test_05a_all_layers_step0_from_golden_prefill(backend, decode_npz, floor, spec):
     _cross_steps(backend, decode_npz, spec, floor, range(backend.cfg.n_layer))
@@ -538,10 +554,6 @@ def test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, 
           rel_rms(ours, own_par[0, N_PROMPT - 1:]), floor["rel"])
 
 
-# --------------------------------------------------------------------------------------
-# 6. Per-block out0 / out1 on the text prompt
-# --------------------------------------------------------------------------------------
-
 def test_06_block_outputs(backend, text, floor):
     z, rec, _, _ = text
     for i in range(backend.cfg.n_layer):
@@ -558,10 +570,6 @@ def test_06b_layer0_submodules(backend, text, floor):
         check(f"[{backend.name}] L0 {n}", "relRMS", rel_rms(rec[f"{pre}.{n}"], z[key(f"{pre}.{n}")]), floor["rel"])
 
 
-# --------------------------------------------------------------------------------------
-# 7. lm_head input and logits on the text prompt
-# --------------------------------------------------------------------------------------
-
 def test_07_lm_head(backend, text, floor):
     z, _, final_hidden, logits = text
     n = backend.name
@@ -569,10 +577,6 @@ def test_07_lm_head(backend, text, floor):
     check(f"[{n}] text logits", "maxabs", max_abs(logits, z["logits"]), floor["abs"])
     check(f"[{n}] text logits", "relRMS", rel_rms(logits, z["logits"]), floor["rel"])
 
-
-# --------------------------------------------------------------------------------------
-# 8. forward_len128: final_hidden and NLL
-# --------------------------------------------------------------------------------------
 
 def test_08_forward_len128(backend, floor, spec):
     f = np.load(spec.dir / "forward_len128.npz")

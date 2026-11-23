@@ -1,7 +1,9 @@
 """Tests for the MLX port (mamba3/model.py).
 
+Every test runs for SISO and MIMO.
 A. Golden: MLX under Precision CUDA_BF16 runs the exact checks and tolerances of
-   tests/_golden_suite.py (shared with test_reference_torch.py).
+   tests/_golden_suite.py (shared with test_reference_golden.py). For MIMO, CUDA_BF16 emulates the
+   step-path roundings but not the TileLang prefill kernel's internal bf16 operands.
 B. Parity: MLX fp32 vs the torch reference in fp32, per op and end to end.
 C. Chunked prefill vs loop prefill (both MLX).
 D. Quant hook points.
@@ -36,22 +38,14 @@ from mamba3 import reference_torch as R
 from tests._checks import angle_rms, check, info, max_abs, rel_rms
 from tests import _golden_suite as _suite
 from tests._golden_suite import *  # noqa: F401,F403  (A: golden fixtures + tests)
-from tests._golden_suite import N_PROMPT, N_STEPS, SISO_SPEC, STATE_FIELDS, state_errors
-from tests.test_reference_torch import TorchBackend
+from tests._golden_suite import N_PROMPT, N_STEPS, STATE_FIELDS, TorchBackend, spec_fixture, state_errors
 
 ROOT = Path(__file__).resolve().parent.parent
 
-pytestmark = pytest.mark.skipif(
-    not (SISO_SPEC.available(mlx=True) and SISO_SPEC.available()),
-    reason="needs weights/siso-187m{,-mlx} (python -m mamba3.convert) and tests/golden",
-)
+spec = spec_fixture(mlx=True)
 
 PARITY_FACTOR = 8
 
-
-# --------------------------------------------------------------------------------------
-# Conversions
-# --------------------------------------------------------------------------------------
 
 def to_t(a: mx.array) -> torch.Tensor:
     return torch.from_numpy(np.array(a.astype(mx.float32)))
@@ -68,10 +62,6 @@ def state_to_t(st: M.LayerState) -> R.LayerState:
 def state_to_mx(st: R.LayerState) -> M.LayerState:
     return M.LayerState(*(mx.array(t.float().numpy()) for t in (st.angle, st.ssm, st.k, st.v)))
 
-
-# --------------------------------------------------------------------------------------
-# Fixtures
-# --------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
 def mlx_model(spec):
@@ -99,10 +89,6 @@ def parity(name: str, ours, t32, t64, metric: str = "relRMS") -> None:
         val, eps = np.abs(a - b).max(), np.abs(b - c).max()
     check(f"[mlx-fp32 vs torch] {name}", metric, float(val), PARITY_FACTOR * float(eps))
 
-
-# ======================================================================================
-# A. Golden checks under CUDA_BF16 (the suite's tests are imported above)
-# ======================================================================================
 
 class MLXBackend:
     """Adapter for tests/_golden_suite.py. Text/prefill use the chunked path, as CUDA did."""
@@ -147,9 +133,9 @@ def backend(mlx_model):
 # paths. A bf16-emulating implementation is a third such path (see test_E02), so its distance to
 # golden sits AT that floor by construction and exceeds it on some metrics. Kept visible as
 # non-strict xfails rather than loosened. (New wrapper functions, so the shared suite functions
-# used by test_reference_torch.py stay unmarked.)
+# used by test_reference_golden.py stay unmarked.)
 _BF16_AT_FLOOR = ("bf16 emulation is a third CUDA-like path: expected ~1x EPS, not <= EPS "
-                  "(tests/test_mlx.py::test_E02)")
+                  "(tests/test_mlx_parity.py::test_E02)")
 
 
 @pytest.mark.xfail(reason=_BF16_AT_FLOOR, strict=False)
@@ -166,10 +152,6 @@ def test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, 
 def test_07_lm_head(backend, text, floor):  # noqa: F811
     _suite.test_07_lm_head(backend, text, floor)
 
-
-# ======================================================================================
-# B. MLX fp32 vs torch fp32: per op
-# ======================================================================================
 
 @pytest.fixture(scope="module")
 def torch_text_records(torch32, torch64, spec):
@@ -247,10 +229,6 @@ def test_B03_per_op_mixer_and_model_step(mlx_model, torch32, torch64, decode_npz
     for f in STATE_FIELDS:
         parity(f"op model_step L11 state.{f}", getattr(cm[11], f), getattr(c32[11], f), getattr(c64[11], f))
 
-
-# ======================================================================================
-# B. MLX fp32 vs torch fp32: end to end
-# ======================================================================================
 
 @pytest.mark.parametrize("path", ["loop", "chunked"])
 def test_B04_text_forward(mlx_model, torch_text_records, path):
@@ -372,10 +350,6 @@ def test_B07_forward_len(mlx_model, torch32, torch64, spec, L):
     parity(f"len{L} nll", nm, n32, n64, metric="maxabs")
 
 
-# ======================================================================================
-# C. Chunked vs loop prefill
-# ======================================================================================
-
 @pytest.fixture(scope="module")
 def torch_len128_states(torch32, torch64, spec):
     ids = torch.from_numpy(np.load(spec.dir / "forward_len128.npz")["input_ids"])
@@ -439,10 +413,6 @@ def test_C03_bf16_chunked_vs_loop_divergence_reported(mlx_model):
     info("[chunked vs loop, cuda_bf16] L=70 from cache: logits", "relRMS", rel_rms(to_t(lc), to_t(ll)))
 
 
-# ======================================================================================
-# D. Quant hooks
-# ======================================================================================
-
 def _run(cfg, p, quant, ids):
     rec = {}
     fh, lg, cache = M.forward_chunked(cfg, p, ids[:, :20], quant=quant, record=rec)
@@ -491,10 +461,6 @@ def test_D03_state_write_hook_applies_to_cache(mlx_model):
     assert float(mx.abs(cache[5].ssm).max()) == 0.0 and float(mx.abs(cache_ref[5].ssm).max()) > 0
     assert np.array_equal(np.array(cache[4].ssm), np.array(cache_ref[4].ssm))
 
-
-# ======================================================================================
-# E. CUDA_BF16 at least as close to golden as the torch reference
-# ======================================================================================
 
 @pytest.fixture(scope="module")
 def torch_backend(spec):
