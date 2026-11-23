@@ -71,22 +71,23 @@ def _prefill_last_logits(cfg, p, ids, prec, loop=False):
 
 
 def weight_bytes(p: dict) -> dict:
-    """Stored bytes per component. lm_head is tied: same array as the embedding, counted once."""
-    assert p["lm_head.weight"] is p["backbone.embedding.weight"]
-    groups = {"embedding (= tied lm_head)": 0, "ssm_mixers": 0, "mlps": 0, "norms": 0}
+    """Stored bytes per component. A tied lm_head (same array as the embedding) is counted once; an
+    untied one (e.g. quantized separately) is its own component."""
+    tied = p["lm_head.weight"] is p["backbone.embedding.weight"]
+    emb_name = "embedding (= tied lm_head)" if tied else "embedding"
+    groups = {emb_name: 0, **({} if tied else {"lm_head": 0}), "ssm_mixers": 0, "mlps": 0, "norms": 0}
     for k, v in p.items():
-        if k == "lm_head.weight":
+        if k == "lm_head.weight" and tied:
             continue
-        g = ("embedding (= tied lm_head)" if k.startswith("backbone.embedding") else
+        g = (emb_name if k.startswith("backbone.embedding") else "lm_head" if k == "lm_head.weight" else
              "ssm_mixers" if ".mixer." in k else "mlps" if ".mlp." in k else "norms")
         groups[g] += v.nbytes
     total = sum(groups.values())
     emb = p["backbone.embedding.weight"]
     row = emb.nbytes // emb.shape[0]
-    return {**groups, "total": total, "decode_bytes_per_token": total + row,
-            "note": "lm_head is tied to the embedding (same bytes, counted once in total). Per decode "
-                    "token: all of mixers+mlps+norms, the full matrix once for lm_head, plus one "
-                    "embedding row for the gather."}
+    return {**groups, "total": total, "decode_bytes_per_token": total - (0 if tied else groups[emb_name]) + row,
+            "note": "Per decode token: all of mixers+mlps+norms, the full lm_head matrix once, plus one "
+                    "embedding row for the gather (a tied lm_head is the embedding: counted once)."}
 
 
 def decode_flops(cfg) -> dict:

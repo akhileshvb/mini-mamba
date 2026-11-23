@@ -25,6 +25,14 @@ class Config:
     chunk_size: int = 64       # CUDA prefill chunk length (64 SISO, 16 MIMO); our scan accepts any
     norm_eps: float = 1e-5     # norm_epsilon default in mixer_seq_simple.create_block
     bc_norm_eps: float = 1e-5  # Mamba3.B_norm / C_norm
+    layer_ranks: tuple | None = None  # per-layer MIMO rank after structural rank pruning (eval/rank_prune.py)
+
+    def layer(self, i: int) -> "Config":
+        """The config layer i runs with: mimo_rank = layer_ranks[i] if per-layer ranks are set."""
+        if self.layer_ranks is None:
+            return self
+        from dataclasses import replace
+        return replace(self, mimo_rank=self.layer_ranks[i], layer_ranks=None)
 
     @property
     def d_inner(self) -> int:

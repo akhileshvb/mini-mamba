@@ -69,7 +69,7 @@ def truncate_rank(cfg, p, keep_per_layer: list[list[int]]):
 def quality(cfg_ref, p_ref, cfg, p, ev) -> dict:
     fh0, _, _ = M.forward_chunked(cfg_ref, p_ref, mx.array(ev), prec=PREC, logits=False)
     fh, _, _ = M.forward_chunked(cfg, p, mx.array(ev), prec=PREC, logits=False)
-    kl, d = kl_dnll_per_position(p_ref, fh0, fh, ev)
+    kl, d = kl_dnll_per_position(p_ref, fh0, fh, ev, p_pert=p)   # each model with its own lm_head
     agree = []
     for c0 in range(0, ev.shape[1] - 1, 512):
         c1 = min(c0 + 512, ev.shape[1] - 1)

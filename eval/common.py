@@ -78,13 +78,17 @@ def nll_per_position(p, fh, ids, chunk: int = 512) -> np.ndarray:
     return np.array(mx.concatenate(out, axis=1), dtype=np.float64)
 
 
-def kl_dnll_per_position(p, fh_base, fh, ids, chunk: int = 512) -> tuple[np.ndarray, np.ndarray]:
-    """(B, L-1) KL(base || perturbed) and ΔNLL = NLL(perturbed) - NLL(base), per position."""
+def kl_dnll_per_position(p, fh_base, fh, ids, chunk: int = 512, p_pert=None) -> tuple[np.ndarray, np.ndarray]:
+    """(B, L-1) KL(base || perturbed) and ΔNLL = NLL(perturbed) - NLL(base), per position.
+
+    The base logits use p's lm_head; the perturbed ones use p_pert's (default: p's too, which is
+    right only when the perturbation leaves lm_head and the final-hidden basis alone)."""
     ids = mx.array(ids)
+    p_pert = p if p_pert is None else p_pert
     kls, ds = [], []
     for c0 in range(0, fh.shape[1] - 1, chunk):
         c1 = min(c0 + chunk, fh.shape[1] - 1)
-        lb, lq = _logprobs(p, fh_base[:, c0:c1]), _logprobs(p, fh[:, c0:c1])
+        lb, lq = _logprobs(p, fh_base[:, c0:c1]), _logprobs(p_pert, fh[:, c0:c1])
         kls.append(mx.sum(mx.exp(lb) * (lb - lq), axis=-1))
         tgt = ids[:, c0 + 1:c1 + 1, None]
         ds.append(mx.take_along_axis(lb, tgt, axis=-1)[..., 0] - mx.take_along_axis(lq, tgt, axis=-1)[..., 0])

@@ -136,19 +136,25 @@ class QWeight:
         return out.reshape(*idx.shape, self.shape[1])
 
 
-def quantize_params(params: dict, bits: int = 4, group_size: int = 64, embedding: bool = True) -> dict:
-    """Real low-bit weights: every 2-D matrix (block Linears and, if `embedding`, the tied
-    embedding / lm_head) as a QWeight via mx.quantize; scales/biases in the matrix's current dtype.
-    Re-ties lm_head."""
+def quantize_params(params: dict, bits: int = 4, group_size: int = 64, embedding: bool = True,
+                    embedding_bits: int | None = None, lm_head_bits: int | None = None) -> dict:
+    """Real low-bit weights: every 2-D block matrix as a QWeight via mx.quantize at `bits`;
+    scales/biases in the matrix's current dtype. The embedding: at `embedding_bits` (default `bits`)
+    if `embedding`, else kept. lm_head: tied to the embedding unless `lm_head_bits` is given, in which
+    case it is stored separately (untied storage of the same values) at lm_head_bits."""
+    def qw(v, b):
+        wq, sc, bi = mx.quantize(v, group_size=group_size, bits=b)
+        return QWeight(wq, sc, bi, group_size, b, tuple(v.shape))
     out = {}
     for k, v in params.items():
-        skip = k == "lm_head.weight" or (k == "backbone.embedding.weight" and not embedding)
-        if v.ndim == 2 and not skip and not isinstance(v, QWeight):
-            wq, sc, bi = mx.quantize(v, group_size=group_size, bits=bits)
-            out[k] = QWeight(wq, sc, bi, group_size, bits, tuple(v.shape))
-        else:
+        if k == "lm_head.weight" or isinstance(v, QWeight) or v.ndim != 2:
             out[k] = v
-    out["lm_head.weight"] = out["backbone.embedding.weight"]
+        elif k == "backbone.embedding.weight":
+            out[k] = qw(v, embedding_bits or bits) if embedding else v
+        else:
+            out[k] = qw(v, bits)
+    emb = params["backbone.embedding.weight"]
+    out["lm_head.weight"] = out["backbone.embedding.weight"] if lm_head_bits is None else qw(emb, lm_head_bits)
     mx.eval([a for v in out.values() for a in ((v.wq, v.scales, v.biases) if isinstance(v, QWeight) else (v,))])
     return out
 
@@ -193,6 +199,9 @@ class QuantConfig:
                       (applied once by `quantize_weights`; the tied lm_head uses the embedding)
       in_proj slices: "<mixer prefix>.in_proj.<slice>", slice in IN_PROJ_SLICES,
                       e.g. "backbone.layers.3.mixer.in_proj.angles"
+      Linear inputs:  "<mixer prefix>.in_proj.input", "<mixer prefix>.out_proj.input",
+                      "<block prefix>.mlp.fc1.input", "<block prefix>.mlp.fc2.input": the
+                      activation entering the matmul (where an integer matmul quantizes it).
       angle increment: "<mixer prefix>.angle_inc", the per-head increment π·tanh(angles)·dt,
                       shape (..., H, S), before it is added to the angle state.
       state writes:   "<mixer prefix>.state.<field>", field in STATE_FIELDS. Applied to the value
@@ -280,7 +289,7 @@ Cache = tuple[LayerState, ...]
 
 
 def init_cache(cfg: Config, batch: int = 1) -> Cache:
-    return tuple(LayerState.zeros(cfg, batch) for _ in range(cfg.n_layer))
+    return tuple(LayerState.zeros(cfg.layer(i), batch) for i in range(cfg.n_layer))
 
 
 def write_state(prefix: str, st: LayerState, prec: Precision, quant: QuantConfig | None) -> LayerState:
@@ -386,6 +395,18 @@ def _rec(record: dict | None, name: str, value: mx.array) -> None:
         record.setdefault(name, []).append(value)
 
 
+def x_rotation(p: dict, prefix: str) -> tuple[mx.array | None, bool]:
+    """Optional per-head orthogonal rotation of x along headdim (eval/wquant.py, Hadamard study).
+
+    If p has "<prefix>.x_rot" (P x P orthogonal Hm), in_proj's x rows were replaced offline by
+    Hmᵀ W_h per head, so the x slice comes out as x' = x Hm (its activation quant point sees x').
+    Returns (Hm, rotated): rotated = True keeps x' through the SSM, which is linear in the headdim
+    axis when x has no per-rank elementwise up-projection (SISO), and undoes it on y before the z gate;
+    with MIMO's mimo_x (elementwise in headdim, does not commute with Hm) x' is undone at once."""
+    xrot = p.get(f"{prefix}.x_rot")
+    return xrot, xrot is not None and mimo_proj(p, prefix, "x") is None
+
+
 # --------------------------------------------------------------------------------------
 # Mamba-3 mixer: one token
 # --------------------------------------------------------------------------------------
@@ -406,13 +427,15 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
     w = lambda name: p[f"{prefix}.{name}"]  # noqa: E731
 
     # §1 in_proj and split (each slice is a quant hook point). Slices are in prec.dtype.
-    zxbc = _lin(u, w("in_proj.weight"), prec)
+    zxbc = _lin(fq(quant, f"{prefix}.in_proj.input", u), w("in_proj.weight"), prec)
     _rec(record, f"{prefix}.in_proj.out0", zxbc)
     parts = split_in_proj(cfg, zxbc)
     z, x, B, C, dd_dt, dd_A, trap_raw, ang_raw = (
         fq(quant, f"{prefix}.in_proj.{name}", t) for name, t in zip(IN_PROJ_SLICES, parts))
     z = z.reshape(Bsz, H, P).astype(F32)
     x = x.reshape(Bsz, H, P).astype(F32)
+    xrot, x_rotated = x_rotation(p, prefix)
+    x = x if xrot is None or x_rotated else x @ xrot.T
     B = B.reshape(Bsz, R, G, N)
     C = C.reshape(Bsz, R, G, N)
 
@@ -458,6 +481,8 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
 
     # §6 per-rank readout with the post-update state, D skip, SiLU gate; down-project over ranks
     y_r = (ssm[:, None] @ q[..., None])[..., 0] + w("D")[None, None, :, None] * x_r   # (B, R, H, P)
+    if x_rotated:
+        y_r = y_r @ xrot.T
     y_r = y_r * silu(up(z, zp, 1))
     y = y_r[:, 0] if op is None else mx.sum(y_r * op, axis=1)       # (B, H, P)
     y = _bf16(y, prec.act)
@@ -465,7 +490,7 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
     # §7 out_proj
     y = y.reshape(Bsz, H * P)
     _rec(record, f"{prefix}.out_proj.in0", y)
-    out = _lin(y, w("out_proj.weight"), prec)
+    out = _lin(fq(quant, f"{prefix}.out_proj.input", y), w("out_proj.weight"), prec)
     _rec(record, f"{prefix}.out_proj.out0", out)
 
     new = LayerState(angle=angle, ssm=ssm, k=k, v=x)
@@ -479,17 +504,17 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
 # --------------------------------------------------------------------------------------
 
 def gated_mlp(p: dict, prefix: str, h: mx.array, prec: Precision = FP32,
-              record: dict | None = None) -> mx.array:
+              record: dict | None = None, quant: QuantConfig | None = None) -> mx.array:
     """fc2(y * silu(gate)) with (y, gate) = fc1(h).chunk(2) (mlp.py:29-34). Shape-agnostic.
 
     The gate runs in fc1's output dtype (prec.dtype), like torch's bf16 GatedMLP."""
     _rec(record, f"{prefix}.fc1.in0", h)
-    y = _lin(h, p[f"{prefix}.fc1.weight"], prec)
+    y = _lin(fq(quant, f"{prefix}.fc1.input", h), p[f"{prefix}.fc1.weight"], prec)
     _rec(record, f"{prefix}.fc1.out0", y)
     y, gate = mx.split(y, 2, axis=-1)
     y = _bf16(y * _bf16(silu(gate), prec.act), prec.act)
     _rec(record, f"{prefix}.fc2.in0", y)
-    out = _lin(y, p[f"{prefix}.fc2.weight"], prec)
+    out = _lin(fq(quant, f"{prefix}.fc2.input", y), p[f"{prefix}.fc2.weight"], prec)
     _rec(record, f"{prefix}.fc2.out0", out)
     return out
 
@@ -506,12 +531,12 @@ def block_step(cfg: Config, p: dict, i: int, h: mx.array, res: mx.array | None, 
     res = h.astype(F32) if res is None else h + res     # residual stream in fp32 (residual_in_fp32)
     h = _bf16(rms_norm(norm_input(cfg, res, prec), p[f"{pre}.norm.weight"], cfg.norm_eps), prec.act)
     _rec(record, f"{pre}.mixer.in0", h)
-    h, st = mixer(cfg, p, f"{pre}.mixer", h, st, prec, quant, phase, record)
+    h, st = mixer(cfg.layer(i), p, f"{pre}.mixer", h, st, prec, quant, phase, record)
     _rec(record, f"{pre}.mixer.out0", h)
     res = h + res
     h = _bf16(rms_norm(norm_input(cfg, res, prec), p[f"{pre}.norm2.weight"], cfg.norm_eps), prec.act)
     _rec(record, f"{pre}.mlp.in0", h)
-    h = gated_mlp(p, f"{pre}.mlp", h, prec, record)
+    h = gated_mlp(p, f"{pre}.mlp", h, prec, record, quant)
     _rec(record, f"{pre}.mlp.out0", h)
     _rec(record, f"{pre}.out0", h)
     _rec(record, f"{pre}.out1", res)
@@ -659,13 +684,15 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     xp, zp, op = (mimo_proj(p, prefix, n) for n in ("x", "z", "o"))   # (R, H, P) or None
 
     # §1-§3: identical per-token math, vectorized over L
-    zxbc = _lin(u, w("in_proj.weight"), prec)
+    zxbc = _lin(fq(quant, f"{prefix}.in_proj.input", u), w("in_proj.weight"), prec)
     _rec(record, f"{prefix}.in_proj.out0", zxbc)
     parts = split_in_proj(cfg, zxbc)
     z, x, B, C, dd_dt, dd_A, trap_raw, ang_raw = (
         fq(quant, f"{prefix}.in_proj.{name}", t) for name, t in zip(IN_PROJ_SLICES, parts))
     z = z.reshape(Bsz, L, H, P).astype(F32)
     x = x.reshape(Bsz, L, H, P).astype(F32)
+    xrot, x_rotated = x_rotation(p, prefix)
+    x = x if xrot is None or x_rotated else x @ xrot.T
     B = B.reshape(Bsz, L, R, G, N)
     C = C.reshape(Bsz, L, R, G, N)
     A = mx.minimum(-heavy_tail_activation(dd_A.astype(F32)), -cfg.A_floor)        # (B, L, H)
@@ -746,13 +773,16 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
 
     # §6-§7: per-rank output, gate with z_r = z * mimo_z[r], down-project over ranks
     y_r = mx.concatenate(ys, axis=2).reshape(Bsz, H, L, R, P) + y_same
-    y_r = y_r.transpose(0, 2, 3, 1, 4) * silu(up(z, zp, 2))            # (B, L, R, H, P)
+    y_r = y_r.transpose(0, 2, 3, 1, 4)                                  # (B, L, R, H, P)
+    if x_rotated:
+        y_r = y_r @ xrot.T
+    y_r = y_r * silu(up(z, zp, 2))
     if record is not None:   # each rank's term of the down-projection (eval/rank_study.py)
         _rec(record, f"{prefix}.rank_out", y_r if op is None else y_r * op)
     y = y_r[:, :, 0] if op is None else mx.sum(y_r * op, axis=2)       # (B, L, H, P)
     y = _bf16(y, prec.act).reshape(Bsz, L, H * P)
     _rec(record, f"{prefix}.out_proj.in0", y)
-    out = _lin(y, w("out_proj.weight"), prec)
+    out = _lin(fq(quant, f"{prefix}.out_proj.input", y), w("out_proj.weight"), prec)
     _rec(record, f"{prefix}.out_proj.out0", out)
 
     # σ_{L-1} = 0, so S'_{L-1} = S_{L-1}. Raw state; the caller writes it (finish_prefill).
@@ -765,9 +795,11 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
 
 def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | None = None,
                     prec: Precision = FP32, quant: QuantConfig | None = None,
-                    record: dict | None = None, logits: bool | str = True, chunk_size: int | None = None):
+                    record: dict | None = None, logits: bool | str = True, chunk_size: int | None = None,
+                    layer_eval: bool = True):
     """Prefill with the chunked scan, layer by layer over the whole sequence (each layer evaluated
-    before the next, to bound memory). input_ids: (B, L).
+    before the next, to bound memory; layer_eval=False builds one graph, e.g. to mx.compile a
+    short verify pass). input_ids: (B, L).
 
     Returns (final_hidden (B, L, D), logits (B, L, V) | (B, 1, V) for "last" | None, cache).
     Same contract as forward_loop. chunk_size None = cfg.chunk_size (64 SISO, 16 MIMO, as CUDA).
@@ -790,7 +822,8 @@ def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | No
         # Evaluate layer by layer: one lazy graph over all layers keeps every layer's full-sequence
         # intermediates alive (MIMO at 4096 tokens: 7.5 GB above the weights vs 1.7 GB). No effect
         # on values.
-        mx.eval(h, res, st.arrays())
+        if layer_eval:
+            mx.eval(h, res, st.arrays())
     final_hidden, out = lm_head(cfg, p, h, res, prec, per_call, logits)
     if record is not None:
         record.update({name: vals[0] for name, vals in per_call.items()})
