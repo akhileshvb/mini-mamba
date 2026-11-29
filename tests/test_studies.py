@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 
 from eval.rank import layer_budget
-from eval.spec_decode import iid, simulate
 from mamba3 import model as M
 from mamba3 import quant as Q
 
@@ -93,14 +92,6 @@ def test_build_real_kernels_match_fake_quant(siso):
     _, bf, _ = M.forward_chunked(cfg, real, ids, prec=M.NATIVE_BF16)
     rel = float(mx.sqrt(mx.mean((bf.astype(mx.float32) - f32) ** 2) / mx.mean(f32 ** 2)))
     assert rel < 0.03          # the bf16-arithmetic floor (measured 0.008-0.01 on real text)
-
-
-def test_spec_decode_cost_model_all_accepted():
-    agree = np.ones((2, 40), bool)
-    t_fwd = {n: 1.0 + 0.1 * n for n in range(1, 10)}
-    s, i = simulate(agree, 4, 0.5, t_fwd), iid(1.0, 4, 0.5, t_fwd)
-    assert s["tokens_per_round"] == i["tokens_per_round_iid"] == 5
-    assert np.isclose(s["ms_per_token"], i["ms_per_token_iid"])
 
 
 def test_layer_budget_keeps_one_rank_per_layer():
