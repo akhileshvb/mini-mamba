@@ -34,6 +34,7 @@ the tests read.
 | `tests/test_mlx_parity.py` | MLX vs golden (CUDA_BF16), vs torch fp32/fp64, chunked vs loop, quant hooks |
 | `tests/test_precision.py` | native bf16/fp16 and wrapped angles vs fp32/fp64 |
 | `tests/test_studies.py` | smoke tests: g64 packing, GPTQ, rotations, real kernels, spec-decode model |
+| `tests/test_speculative.py` | speculative decoding: rebuilt states vs forward, draft state basis, output = greedy |
 
 ## Results
 
@@ -70,7 +71,8 @@ the results of the command it points to.
 | `eval.spec_decode spec` | `spec_decode.{json,csv}`, `spec_decode_verify_timing.csv` |
 
 Model code: `mamba3/model.py` (MLX), `mamba3/reference_torch.py`, `mamba3/quant.py` (quantizers,
-GPTQ, Hadamard, real-kernel export), `mamba3/convert.py`. Math with line citations into the
+GPTQ, Hadamard, real-kernel export), `mamba3/speculative.py` (greedy self-speculative decoding),
+`mamba3/convert.py`. Math with line citations into the
 vendored upstream sources (`third_party/mamba_ref/`): `docs/mamba3_math.md`.
 
 ## CUDA golden dump environment
