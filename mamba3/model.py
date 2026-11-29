@@ -12,7 +12,7 @@ import fnmatch
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import mlx.core as mx
 
@@ -607,9 +607,36 @@ def _same_token_qk(q: mx.array, k: mx.array) -> mx.array:
     return q @ k.swapaxes(-1, -2)
 
 
+class Scan(NamedTuple):
+    """One layer's per-token scan inputs from mixer_chunked, enough to rebuild the state after any
+    token of the call (state_at). Heads-first (B, H, L, ...) unless noted."""
+    S0: mx.array      # (B, H, P, N)    S'_{-1}: the initial state with the cached (k, v) folded in
+    a: mx.array       # (B, H, L)       log decay A·dt
+    gamma: mx.array   # (B, H, L)
+    sigma: mx.array   # (B, H, L)       (1 - trap_{t+1}) dt_{t+1}
+    x_r: mx.array     # (B, H, L, R, P)
+    k_r: mx.array     # (B, H, L, R, N) rotated + biased k
+    angle: mx.array   # (B, L, H, S)    angle state after each token
+    k: mx.array       # (B, L, R, H, N) k state after each token
+    v: mx.array       # (B, L, H, P)    v state after each token
+
+
+def state_at(sc: Scan, j: int) -> LayerState:
+    """The raw state after token j of the scanned call (the caller writes it, see write_state):
+    S_j = exp(cs_j) S'_{-1} + Σ_{s<=j} exp(cs_j - cs_s) (γ_s + σ_s [s < j]) Σ_r x_{s,r}⊗k_{s,r}."""
+    cs = mx.cumsum(sc.a[..., :j + 1], axis=-1)
+    scale = sc.gamma[..., :j + 1] + mx.pad(sc.sigma[..., :j], [(0, 0), (0, 0), (0, 1)])
+    w = mx.exp(cs[..., -1:] - cs) * scale
+    fold = lambda t: t.reshape(*t.shape[:2], -1, t.shape[-1])          # noqa: E731
+    ssm = (mx.exp(cs[..., -1])[..., None, None] * sc.S0
+           + fold(sc.x_r[:, :, :j + 1] * w[..., None, None]).swapaxes(-1, -2) @ fold(sc.k_r[:, :, :j + 1]))
+    return LayerState(angle=sc.angle[:, j], ssm=ssm, k=sc.k[:, j], v=sc.v[:, j])
+
+
 def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
                   prec: Precision = FP32, quant: QuantConfig | None = None, phase: str = "prefill",
-                  record: dict | None = None, chunk_size: int | None = None) -> tuple[mx.array, LayerState]:
+                  record: dict | None = None, chunk_size: int | None = None,
+                  scan: dict | None = None) -> tuple[mx.array, LayerState]:
     """The mixer over a whole sequence u: (B, L, d_model), starting from state `st`.
 
     Same math as L calls of mixer_step(phase="prefill"), reorganized (docs/mamba3_math.md §5).
@@ -629,6 +656,7 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     S'_{-1} = S_{-1} + σ_{-1} Σ_r v_r⊗k_r, with σ_{-1} = (1-trap_0) dt_0. For SISO this is the form of
     the CUDA Triton kernel (mamba3_siso_fwd.py:275-450), so Precision.prefill_kernel can round its
     bf16 operands at the same places. chunk_size defaults to cfg.chunk_size (CUDA's).
+    With `scan`, scan[prefix] gets this layer's Scan.
     """
     assert phase == "prefill"
     Bsz, L, _ = u.shape
@@ -708,6 +736,9 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     v_prev = up(st.v.astype(F32), xp, 1).transpose(0, 2, 1, 3)          # (B, H, R, P)
     S = st.ssm.astype(F32) + sigma_init[..., None, None] * (
         v_prev.swapaxes(-1, -2) @ st.k.astype(F32).transpose(0, 2, 1, 3))
+    if scan is not None:
+        scan[prefix] = Scan(S0=S, a=a, gamma=gamma, sigma=sigma, x_r=x_r, k_r=heads_first(k_rot),
+                            angle=wrap_angle(angles) if prec.wrap_angles else angles, k=k_rot, v=x)
 
     ys = []
     for c0 in range(0, L, chunk_size):
@@ -751,10 +782,10 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
 def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | None = None,
                     prec: Precision = FP32, quant: QuantConfig | None = None,
                     record: dict | None = None, logits: bool | str = True, chunk_size: int | None = None,
-                    layer_eval: bool = True):
+                    layer_eval: bool = True, scan: dict | None = None):
     """Prefill with the chunked scan, layer by layer over the whole sequence (each layer evaluated
     before the next, to bound memory; layer_eval=False builds one graph, e.g. to mx.compile a
-    short verify pass). input_ids: (B, L).
+    short verify pass). input_ids: (B, L). `scan` collects each layer's Scan (L >= 2).
 
     Returns (final_hidden (B, L, D), logits (B, L, V) | (B, 1, V) for "last" | None, cache).
     Same contract as forward_loop. chunk_size None = cfg.chunk_size (64 SISO, 16 MIMO, as CUDA).
@@ -767,7 +798,7 @@ def forward_chunked(cfg: Config, p: dict, input_ids: mx.array, cache: Cache | No
         return forward_loop(cfg, p, input_ids, cache, prec, quant, record, logits)
     cache = init_cache(cfg, Bsz) if cache is None else cache
     per_call = {} if record is not None else None
-    mixer = lambda *a: mixer_chunked(*a, chunk_size=chunk_size)  # noqa: E731
+    mixer = lambda *a: mixer_chunked(*a, chunk_size=chunk_size, scan=scan)  # noqa: E731
     h = embed(p, input_ids)
     _rec(per_call, "backbone.embedding.out0", h)
     res, new_cache = None, []
