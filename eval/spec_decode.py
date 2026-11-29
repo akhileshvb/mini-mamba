@@ -83,12 +83,12 @@ N_NEW = 128
 
 def spec_drafts(cfg, p, model: str) -> list[tuple[str, dict]]:
     """The target's own weights quantized, run with real kernels: RTN W8, RTN W4 with a W8 lm_head,
-    and the deploy pipeline's W4 (GPTQ + residual Hadamard, W8 vocab)."""
+    and the deploy pipeline's W4 / W3 (GPTQ + residual Hadamard, W8 vocab)."""
     _, p32 = M.load_model(f"weights/{model}-mlx")
-    _, gptq = build(cfg, p32, train_windows(), 4, "gptq", True, False, 8)
+    cal, hessians = train_windows(), {}
+    gptq = [(build_name(b, "gptq", True, False, 8), build(cfg, p32, cal, b, "gptq", True, False, 8, hessians)[1]) for b in (4, 3)]
     return [("W8 all (tied)", quantize_params(p, bits=8)),
-            ("W4 blocks, emb W4 + lm_head W8 (untied)", quantize_params(p, embedding_bits=4, lm_head_bits=8)),
-            (build_name(4, "gptq", True, False, 8), gptq)]
+            ("W4 blocks, emb W4 + lm_head W8 (untied)", quantize_params(p, embedding_bits=4, lm_head_bits=8)), *gptq]
 
 
 def _ms_per_token(results) -> float:
