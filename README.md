@@ -13,9 +13,13 @@ for m in siso-187m mimo-187m; do
   .venv/bin/python -m mamba3.convert --src weights/$m --dst weights/$m-mlx
 done
 # eval data (WikiText-103 test + first train shard, Llama-3.1 tokenizer)
-.venv/bin/hf download Salesforce/wikitext --repo-type dataset --include "wikitext-103-raw-v1/test-*" "wikitext-103-raw-v1/train-00000-*" --local-dir data/wikitext
+.venv/bin/hf download Salesforce/wikitext --repo-type dataset --include "wikitext-103-raw-v1/test-*" --include "wikitext-103-raw-v1/train-00000-*" --local-dir data/wikitext
 .venv/bin/hf download unsloth/Meta-Llama-3.1-8B tokenizer.json tokenizer_config.json special_tokens_map.json --local-dir data/tokenizer-llama31
 ```
+
+On Linux with an NVIDIA GPU, install `mlx[cuda13]==0.32.4` instead of `mlx` (the CUDA 12 build fails to compile
+against torch's CUDA 13 headers). `mamba3/__init__.py` turns off TF32 so fp32 matmuls stay fp32. Timings in
+`results/` are from Apple silicon.
 
 Golden files (CUDA dump, not in git) go in `tests/golden/siso-187m/` and `tests/golden/mimo-187m/`:
 `meta.json`, `modules.txt`, `layers_text.npz`, `forward_len{128,1024,2048,4096}.npz`, `decode.npz`.
