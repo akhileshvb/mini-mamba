@@ -736,7 +736,7 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     k_rot = rotate(cfg, k, angles[:, :, None])
     q_rot = rotate(cfg, q, angles[:, :, None])
 
-    if prec.kernels:
+    if prec.kernels and scan is None:      # the fused scan does not expose its per-token inputs
         from mamba3 import kernels as K
         if K.eligible(cfg, p, prefix, prec, quant, record) and (K.scan2_eligible(cfg) or K.scan_eligible(cfg, chunk_size)):
             # §5-§7 in fused kernels (mamba3/kernels.py), per-token scalars in (B, L, H). The lazy

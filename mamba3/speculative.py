@@ -115,15 +115,17 @@ class SpecDecoder:
         mx.eval(self.target_step(tok, cache)[1], self.draft_step(tok, cache)[1])
 
     def greedy(self, prompt: np.ndarray, n_new: int) -> Result:
-        """Target-only greedy decoding with the compiled step (the baseline)."""
+        """Target-only greedy decoding with the compiled step, pipelined as mamba3/generate.py (the baseline)."""
         cache, tok = self.prefill(self.target, prompt)
-        out, t0 = [tok], time.perf_counter()
+        out, t0 = [], time.perf_counter()
         for _ in range(n_new - 1):
             _, lg, cache = self.target_step(tok, cache)
-            tok = mx.argmax(lg, axis=-1)
-            mx.eval(tok, _flat(cache))
-            out.append(tok)
-        return Result(np.array(mx.concatenate(out)), time.perf_counter() - t0)
+            nxt = mx.argmax(lg, axis=-1)
+            mx.async_eval(nxt, _flat(cache))
+            out.append(tok.item())          # the host reads token t while step t + 1 runs
+            tok = nxt
+        out.append(tok.item())
+        return Result(np.array(out), time.perf_counter() - t0)
 
     def generate(self, prompt: np.ndarray, n_new: int, k: int) -> Result:
         cache, tok = self.prefill(self.target, prompt)

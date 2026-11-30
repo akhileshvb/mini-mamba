@@ -62,6 +62,14 @@ def test_matches_greedy(model, rollback, sync):
     assert 0 < res.acceptance < 1
 
 
+@pytest.mark.skipif(not mx.metal.is_available(), reason="needs Metal")
+def test_matches_greedy_on_fused_kernels(model):
+    cfg, p = model
+    dec = S.SpecDecoder(cfg, p, Q.quantize_params(p, bits=4), M.FP32_K)
+    prompt = _ids(cfg, 24)
+    assert np.array_equal(dec.generate(prompt, 40, k=4).tokens, dec.greedy(prompt, 40).tokens)
+
+
 def test_self_draft_accepts_everything(model):
     cfg, p = model
     res = S.SpecDecoder(cfg, p, p, M.FP32).generate(_ids(cfg, 24), 30, k=4)

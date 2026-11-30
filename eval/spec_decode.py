@@ -12,7 +12,8 @@ spec: greedy speculative decoding of 128 tokens after 8 prompts, per draft x syn
   verify and step logits differ slightly, so a near-tie can flip the continuation).
 context: acceptance (k = 4, rebuild) at 16 fixed text points after 128 / 1024 / 4096 / 8192 tokens of
   history, synced draft vs draft on its own state.
-  --models takes any converted checkpoint under weights/ (e.g. siso-1.5b).
+  --models takes any converted checkpoint under weights/ (e.g. siso-1.5b); --prec native_bf16_kernels
+  runs the draft and target steps on the fused Metal kernels (mamba3/kernels.py; Apple silicon only).
 """
 
 from __future__ import annotations
@@ -194,11 +195,14 @@ def plot_context(rows, path: Path) -> None:
 
 
 def main():
+    global PREC
     ap = argparse.ArgumentParser()
     ap.add_argument("study", choices=["heads", "spec", "context"])
     ap.add_argument("--models", nargs="+", default=list(MODELS))
     ap.add_argument("--out", type=Path, default=Path("results"))
+    ap.add_argument("--prec", default=PREC.name, choices=["native_bf16", "native_bf16_kernels"])
     args = ap.parse_args()
+    PREC = M.PRECISIONS[args.prec]
     mx.set_cache_limit(2 * 2**30)
     {"heads": main_heads, "spec": main_spec, "context": main_context}[args.study](args)
 
