@@ -225,7 +225,10 @@ With the deploy weights (`kernels_deploy`), decode in ms/token, sync / pipelined
 | | bf16 + kernels | W4 + kernels | W3 + kernels | W4 op-by-op |
 |---|---|---|---|---|
 | SISO | 2.56 / 2.04 | **1.59 / 1.21** | 1.63 / 1.23 | 4.06 / 3.38 |
-| MIMO | MIMO_BF16 | **MIMO_W4** | MIMO_W3 | MIMO_W4_OP |
+| MIMO | 2.63 / 2.18 | **1.99 / 1.35** | 1.71 / 1.26 | 4.56 / 3.87 |
+
+MIMO W4 is slower than W3 in sync decode mostly because of the extra x-Hadamard matmul per layer
+(see Limits).
 
 For the quality cost of the quantization itself (not the kernels), see
 `results/deploy_pipeline.csv`. WikiText perplexity for MIMO is 21.00 in bf16, 21.57 at W4 (+2.7%)

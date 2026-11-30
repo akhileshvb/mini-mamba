@@ -1,0 +1,155 @@
+{
+  "meta": {
+    "system": {
+      "chip": "Apple M4 Pro",
+      "macos": "27.2.1",
+      "memory_gb": 24.0,
+      "mlx": "0.32.4",
+      "device": "Device(gpu, 0)",
+      "git_commit": "24b57ca",
+      "python": "3.13.5"
+    },
+    "load_avg_at_end": [
+      7.09765625,
+      8.1640625,
+      9.31982421875
+    ],
+    "precision": "native_bf16",
+    "decode": "compiled, batch 1, 128-token prompt",
+    "quality": "kernels vs op-by-op, same weights, 2 x 2048 WikiText-103 test"
+  },
+  "rows": [
+    {
+      "model": "siso-187m",
+      "weights": "bf16",
+      "impl": "op-by-op",
+      "weight_mb": 373.892352,
+      "decode_sync_ms": 4.344666507677175,
+      "decode_pipelined_ms": 3.4403188477085678,
+      "prefill1024_ms": 81.42604200111236,
+      "prefill4096_ms": 334.3495409935713
+    },
+    {
+      "model": "siso-187m",
+      "weights": "bf16",
+      "impl": "kernels",
+      "weight_mb": 373.892352,
+      "decode_sync_ms": 2.5569584977347404,
+      "decode_pipelined_ms": 2.042037921910378,
+      "prefill1024_ms": 46.43354201107286,
+      "prefill4096_ms": 165.216417008196,
+      "kl_vs_opbyop": 0.0008199189070888027,
+      "dnll_vs_opbyop": -0.0013084376696497202
+    },
+    {
+      "model": "siso-187m",
+      "weights": "W4 GPTQ + residual Hadamard, vocab W8",
+      "impl": "op-by-op",
+      "weight_mb": 157.04448,
+      "decode_sync_ms": 4.0562290014349855,
+      "decode_pipelined_ms": 3.377863121045266,
+      "prefill1024_ms": 82.49787500244565,
+      "prefill4096_ms": 346.3729999930365
+    },
+    {
+      "model": "siso-187m",
+      "weights": "W4 GPTQ + residual Hadamard, vocab W8",
+      "impl": "kernels",
+      "weight_mb": 157.04448,
+      "decode_sync_ms": 1.586479505931493,
+      "decode_pipelined_ms": 1.2092906875409426,
+      "prefill1024_ms": 49.27608401339967,
+      "prefill4096_ms": 176.06629099464044,
+      "kl_vs_opbyop": 0.0007437030998637129,
+      "dnll_vs_opbyop": 0.0007299842545762658
+    },
+    {
+      "model": "siso-187m",
+      "weights": "W3 GPTQ + residual Hadamard, vocab W8",
+      "impl": "op-by-op",
+      "weight_mb": 146.012928,
+      "decode_sync_ms": 4.030875497846864,
+      "decode_pipelined_ms": 3.789081214847556,
+      "prefill1024_ms": 88.4135419910308,
+      "prefill4096_ms": 361.4837909990456
+    },
+    {
+      "model": "siso-187m",
+      "weights": "W3 GPTQ + residual Hadamard, vocab W8",
+      "impl": "kernels",
+      "weight_mb": 146.012928,
+      "decode_sync_ms": 1.6299585040542297,
+      "decode_pipelined_ms": 1.2270520820152342,
+      "prefill1024_ms": 51.44420900614932,
+      "prefill4096_ms": 177.01054200006183,
+      "kl_vs_opbyop": 0.000786957954031775,
+      "dnll_vs_opbyop": 0.0007015140727162361
+    },
+    {
+      "model": "mimo-187m",
+      "weights": "bf16",
+      "impl": "op-by-op",
+      "weight_mb": 375.661824,
+      "decode_sync_ms": 4.514874999586027,
+      "decode_pipelined_ms": 3.760277343758389,
+      "prefill1024_ms": 250.6950419920031,
+      "prefill4096_ms": 1086.3034580106614
+    },
+    {
+      "model": "mimo-187m",
+      "weights": "bf16",
+      "impl": "kernels",
+      "weight_mb": 375.661824,
+      "decode_sync_ms": 2.6250000009895302,
+      "decode_pipelined_ms": 2.182193847659164,
+      "prefill1024_ms": 72.57108300109394,
+      "prefill4096_ms": 272.17583399033174,
+      "kl_vs_opbyop": 0.0008821312164591804,
+      "dnll_vs_opbyop": 0.0003075171262025833
+    },
+    {
+      "model": "mimo-187m",
+      "weights": "W4 GPTQ + residual Hadamard + x Hadamard, vocab W8",
+      "impl": "op-by-op",
+      "weight_mb": 158.912256,
+      "decode_sync_ms": 4.555291998258326,
+      "decode_pipelined_ms": 3.8677495116985483,
+      "prefill1024_ms": 252.98395799472928,
+      "prefill4096_ms": 1100.178041990148
+    },
+    {
+      "model": "mimo-187m",
+      "weights": "W4 GPTQ + residual Hadamard + x Hadamard, vocab W8",
+      "impl": "kernels",
+      "weight_mb": 158.912256,
+      "decode_sync_ms": 1.9889795003109612,
+      "decode_pipelined_ms": 1.354434734366805,
+      "prefill1024_ms": 73.64112499635667,
+      "prefill4096_ms": 277.5608329975512,
+      "kl_vs_opbyop": 0.0008176991449045309,
+      "dnll_vs_opbyop": 0.0004582533147186041
+    },
+    {
+      "model": "mimo-187m",
+      "weights": "W3 GPTQ + residual Hadamard, vocab W8",
+      "impl": "op-by-op",
+      "weight_mb": 147.7824,
+      "decode_sync_ms": 4.140749995713122,
+      "decode_pipelined_ms": 3.524642578156545,
+      "prefill1024_ms": 254.4927499984624,
+      "prefill4096_ms": 1086.2266250042012
+    },
+    {
+      "model": "mimo-187m",
+      "weights": "W3 GPTQ + residual Hadamard, vocab W8",
+      "impl": "kernels",
+      "weight_mb": 147.7824,
+      "decode_sync_ms": 1.712291494186502,
+      "decode_pipelined_ms": 1.2550314140753471,
+      "prefill1024_ms": 72.53325000056066,
+      "prefill4096_ms": 274.89549999882,
+      "kl_vs_opbyop": 0.0008303406513852363,
+      "dnll_vs_opbyop": -0.0009337777737528086
+    }
+  ]
+}
