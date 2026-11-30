@@ -1,11 +1,11 @@
-# Python
-.venv/
+# Python (.venv may be a symlink to .venv.nosync, kept out of iCloud sync)
+.venv
 __pycache__/
 *.pyc
 .pytest_cache/
 
 # Model weights (download with: hf download state-spaces/mamba3-siso-187m --local-dir weights/siso-187m)
-weights/
+weights
 
 .DS_Store
 
@@ -17,3 +17,6 @@ data/
 
 # Run logs
 logs/
+
+# iCloud-excluded real directories behind the .venv / weights symlinks
+*.nosync

@@ -1,10 +1,11 @@
 """Latency / memory benchmark of the MLX model.
 
     python -m eval.bench [--models siso-187m mimo-187m] [--precisions native_bf16 fp32 native_fp16 cuda_bf16]
+    python -m eval.bench --precisions native_bf16 native_bf16_kernels   # + the fused Metal kernels
 
 Per (model, precision): chunked prefill at 128 / 1024 / 4096 (last-position logits only) and the
-step loop at 128; decode ms/token (median of 256 after 16 warmup, from a 128-token prefill), eager
-and compiled; peak memory; weight bytes; analytic decode FLOPs. cuda_bf16 is fp32 compute plus
+step loop at 128; decode ms/token (median of 256 after 16 warmup, from a 128-token prefill), eager,
+compiled, and compiled + pipelined (async_eval; mean over 256); peak memory; weight bytes; analytic decode FLOPs. cuda_bf16 is fp32 compute plus
 emulated rounding, so it measures emulation overhead, not bf16 speed.
 """
 
@@ -104,11 +105,16 @@ def bench_prefill(cfg, p, prec, L, loop=False, reps=N_PREFILL_REPS) -> dict:
             "tokens_per_s": L / med, "peak_mem_gb": mx.get_peak_memory() / 1e9, "reps": reps}
 
 
-def bench_decode(cfg, p, prec, prompt_len=128, compiled=False) -> dict:
-    ids = mx.array(np.random.default_rng(0).integers(0, cfg.vocab_size, (1, prompt_len)))
+def bench_decode(cfg, p, prec, prompt_len=128, compiled=False, pipelined=False, batch=1) -> dict:
+    """Greedy decode ms/token. Default: each step is evaluated (mx.eval) before the next is built,
+    timed per step (median). pipelined: step t+1 is queued with mx.async_eval before blocking on
+    token t (mamba3/generate.py), so steps overlap with Python; timed as total / tokens."""
+    ids = mx.array(np.random.default_rng(0).integers(0, cfg.vocab_size, (batch, prompt_len)))
     logits, cache = _prefill_last_logits(cfg, p, ids, prec)
     tok = mx.argmax(logits, axis=-1)
     step = M.compile_step(cfg, p, prec) if compiled else (lambda t, c: M.step(cfg, p, t, c, prec))
+    if pipelined:
+        return _bench_decode_pipelined(step, tok, cache, compiled, prompt_len, batch)
     mx.reset_peak_memory()
     times = []
     for i in range(DECODE_WARMUP + DECODE_TOKENS):    # warmup also absorbs the compile
@@ -122,6 +128,28 @@ def bench_decode(cfg, p, prec, prompt_len=128, compiled=False) -> dict:
     return {"compiled": compiled, "prompt_len": prompt_len, "tokens": DECODE_TOKENS, "warmup": DECODE_WARMUP,
             "median_ms": med * 1e3, "p10_ms": float(np.percentile(times, 10)) * 1e3,
             "p90_ms": float(np.percentile(times, 90)) * 1e3, "tokens_per_s": 1 / med,
+            "peak_mem_gb": mx.get_peak_memory() / 1e9}
+
+
+def _bench_decode_pipelined(step, tok, cache, compiled, prompt_len, batch) -> dict:
+    def nxt(tok, cache):
+        _, lg, cache = step(tok, cache)
+        tok = mx.argmax(lg, axis=-1)
+        mx.async_eval(tok, [st.arrays() for st in cache])
+        return tok, cache
+    for _ in range(DECODE_WARMUP):
+        tok, cache = nxt(tok, cache)
+    mx.eval(tok)
+    mx.reset_peak_memory()
+    t0 = time.perf_counter()
+    for _ in range(DECODE_TOKENS):
+        new, cache = nxt(tok, cache)
+        tok.tolist()                         # the host reads token t while step t + 1 runs
+        tok = new
+    mx.eval(tok)
+    ms = (time.perf_counter() - t0) / DECODE_TOKENS * 1e3
+    return {"compiled": compiled, "pipelined": True, "batch": batch, "prompt_len": prompt_len,
+            "tokens": DECODE_TOKENS, "warmup": DECODE_WARMUP, "median_ms": ms, "tokens_per_s": batch * 1e3 / ms,
             "peak_mem_gb": mx.get_peak_memory() / 1e9}
 
 
@@ -156,16 +184,18 @@ def run_one(report: dict, model: str, prec_name: str) -> None:
     r["prefill"].append(bench_prefill(cfg, p, prec, 128, loop=True, reps=3))
     r["decode"] = bench_decode(cfg, p, prec)
     r["decode_compiled"] = bench_decode(cfg, p, prec, compiled=True)
-    for k in ("decode", "decode_compiled"):
+    r["decode_async"] = bench_decode(cfg, p, prec, compiled=True, pipelined=True)
+    for k in ("decode", "decode_compiled", "decode_async"):
         r[k]["effective_gb_per_s"] = wb["decode_bytes_per_token"] / (r[k]["median_ms"] / 1e3) / 1e9
     report["results"][name] = r
     print(f"[{name}] weights: " + ", ".join(f"{k} {v / 1e6:.1f} MB" for k, v in wb.items() if k != "note"))
     for row in r["prefill"]:
         print(f"[{name}] prefill {row['path']:7s} L={row['L']:5d}: {row['median_s']*1e3:8.1f} ms "
               f"({row['tokens_per_s']:8.0f} tok/s), peak {row['peak_mem_gb']:.2f} GB")
-    for k in ("decode", "decode_compiled"):
+    for k in ("decode", "decode_compiled", "decode_async"):
         d = r[k]
-        print(f"[{name}] {k}: median {d['median_ms']:.2f} ms/token (p10 {d['p10_ms']:.2f}, p90 {d['p90_ms']:.2f}) "
+        spread = f" (p10 {d['p10_ms']:.2f}, p90 {d['p90_ms']:.2f})" if "p10_ms" in d else ""
+        print(f"[{name}] {k}: {d['median_ms']:.2f} ms/token{spread} "
               f"= {d['tokens_per_s']:.1f} tok/s, ~{d['effective_gb_per_s']:.0f} GB/s weights, peak {d['peak_mem_gb']:.2f} GB")
     fl = r["decode_flops"]
     print(f"[{name}] decode FLOPs/token: linear {fl['linear'] / 1e6:.1f} M, ssm core {fl['ssm_core'] / 1e6:.1f} M")

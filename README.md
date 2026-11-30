@@ -13,8 +13,10 @@ for m in siso-187m mimo-187m; do
   .venv/bin/python -m mamba3.convert --src weights/$m --dst weights/$m-mlx
 done
 # eval data (WikiText-103 test + first train shard, Llama-3.1 tokenizer)
-.venv/bin/hf download Salesforce/wikitext --repo-type dataset --include "wikitext-103-raw-v1/test-*" "wikitext-103-raw-v1/train-00000-*" --local-dir data/wikitext
+.venv/bin/hf download Salesforce/wikitext --repo-type dataset --include "wikitext-103-raw-v1/test-*" --include "wikitext-103-raw-v1/train-00000-*" --local-dir data/wikitext
 .venv/bin/hf download unsloth/Meta-Llama-3.1-8B tokenizer.json tokenizer_config.json special_tokens_map.json --local-dir data/tokenizer-llama31
+# optional: the mlx-lm community port (ml-explore/mlx-lm#1021) as the eval.kernels baseline
+uv pip install --python .venv/bin/python "mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@refs/pull/1021/head"
 ```
 
 Golden files (CUDA dump, not in git) go in `tests/golden/siso-187m/` and `tests/golden/mimo-187m/`:
@@ -34,6 +36,7 @@ the tests read.
 | `tests/test_mlx_parity.py` | MLX vs golden (CUDA_BF16), vs torch fp32/fp64, chunked vs loop, quant hooks |
 | `tests/test_precision.py` | native bf16/fp16 and wrapped angles vs fp32/fp64 |
 | `tests/test_studies.py` | smoke tests: g64 packing, GPTQ, rotations, real kernels, spec-decode model |
+| `tests/test_kernels.py` | fused Metal kernels vs the op-by-op path (decode step, chunk scans, rank-truncated, x Hadamard, W4 deploy weights, fallbacks, pipelined generation) |
 
 ## Results
 
@@ -42,7 +45,7 @@ the results of the command it points to.
 
 | command | writes |
 |---|---|
-| `eval.bench` | `bench.json` |
+| `eval.bench` | `bench.json` (add `--precisions native_bf16 native_bf16_kernels` for the kernel path) |
 | `eval.quality ppl` | `quality_ppl.json`, `quality_ppl_bins.csv`, `quality_ppl_position.png` |
 | `eval.quality zeroshot` | `quality_zeroshot_{siso,mimo}-187m_native_bf16.json` |
 | `eval.quality compare` ← zeroshot | `quality_zeroshot_vs_paper.{json,csv}` |
@@ -68,9 +71,14 @@ the results of the command it points to.
 | `eval.rank prune` ← contrib | `rank_prune.{json,csv,png}` |
 | `eval.spec_decode heads` | `draft_heads.{json,csv}` |
 | `eval.spec_decode spec` | `spec_decode.{json,csv}`, `spec_decode_verify_timing.csv` |
+| `eval.kernels baseline` | `kernels_baseline.{json,csv}` (vs mlx-lm PR #1021 if installed; `--no-pr` to skip) |
+| `eval.kernels breakdown` | `kernels_breakdown.{json,csv,png}` |
+| `eval.kernels deploy` ← deploy_table | `kernels_deploy.{json,csv}` |
 
 Model code: `mamba3/model.py` (MLX), `mamba3/reference_torch.py`, `mamba3/quant.py` (quantizers,
-GPTQ, Hadamard, real-kernel export), `mamba3/convert.py`. Math with line citations into the
+GPTQ, Hadamard, real-kernel export), `mamba3/convert.py`, `mamba3/kernels.py` (fused Metal kernels:
+decode step, q/k rotation, chunk scan; on with `Precision.kernels`, e.g. `M.NATIVE_BF16_K`),
+`mamba3/generate.py` (greedy generation, pipelined decode). Math with line citations into the
 vendored upstream sources (`third_party/mamba_ref/`): `docs/mamba3_math.md`.
 
 ## CUDA golden dump environment

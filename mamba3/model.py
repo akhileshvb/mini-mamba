@@ -59,6 +59,9 @@ class Precision:
                  (MIMO's TileLang kernel rounds at other places, mamba3_mimo_fwd.py; not emulated.)
       With cfg.fused_add_norm False (the MIMO checkpoint), `act` also rounds the input of every
       block norm and norm_f to bf16 (block.py:52-53, mixer_seq_simple.py:205).
+
+    kernels: run the mixer through the fused Metal kernels of mamba3/kernels.py where they compute
+      the same function (no emulation flags, quant hooks, rotations or record); else op by op.
     Not emulated: PTX tanh/sin/cos/sigmoid/exp2 approximations, TF32 in fp32 tl.dot, accumulation
     order. forward_loop has no kernel-internal roundings to emulate (CUDA has no such path).
     """
@@ -72,6 +75,13 @@ class Precision:
     step_qk: bool = False
     step_trap: bool = False
     prefill_kernel: bool = False
+    kernels: bool = False
+
+    @property
+    def fused(self) -> bool:
+        """kernels on and no CUDA-rounding emulation (the fused kernels do not emulate roundings)."""
+        return self.kernels and not (self.act or self.kv_state or self.step_qk or self.step_trap
+                                     or self.prefill_kernel)
 
 
 FP32 = Precision("fp32")
@@ -79,7 +89,10 @@ NATIVE_BF16 = Precision("native_bf16", dtype=mx.bfloat16)
 NATIVE_FP16 = Precision("native_fp16", dtype=mx.float16)
 CUDA_BF16 = Precision("cuda_bf16", act=True, kv_state=True, step_qk=True, step_trap=True,
                       prefill_kernel=True)
-PRECISIONS = {p.name: p for p in (FP32, NATIVE_BF16, NATIVE_FP16, CUDA_BF16)}
+FP32_K = Precision("fp32_kernels", kernels=True)
+NATIVE_BF16_K = Precision("native_bf16_kernels", dtype=mx.bfloat16, kernels=True)
+NATIVE_FP16_K = Precision("native_fp16_kernels", dtype=mx.float16, kernels=True)
+PRECISIONS = {p.name: p for p in (FP32, NATIVE_BF16, NATIVE_FP16, CUDA_BF16, FP32_K, NATIVE_BF16_K, NATIVE_FP16_K)}
 
 
 def _bf16(x: mx.array, on: bool) -> mx.array:
@@ -262,6 +275,14 @@ def rms_norm(x: mx.array, weight: mx.array, eps: float) -> mx.array:
     return x * mx.rsqrt(mx.mean(mx.square(x), axis=-1, keepdims=True) + eps) * weight
 
 
+def block_rms_norm(x: mx.array, weight: mx.array, eps: float, prec: "Precision") -> mx.array:
+    """rms_norm for the block norms and norm_f: one fused mx.fast.rms_norm kernel (fp32 in and out,
+    same formula) under prec.fused, else the op-by-op rms_norm."""
+    if prec.fused:
+        return mx.fast.rms_norm(x.astype(F32), weight.astype(F32), eps)
+    return rms_norm(x, weight, eps)
+
+
 def heavy_tail_activation(x: mx.array) -> mx.array:
     """1 + x for x >= 0, 1 / (1 - x) for x < 0 (mamba3.py:27-41)."""
     return mx.maximum(x, 0) + mx.reciprocal(1 - mx.minimum(x, 0))
@@ -383,6 +404,10 @@ def mixer_step(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState,
                      state is raw and the caller writes it once at the end (see forward_loop).
     """
     assert phase in ("step", "prefill")
+    if prec.kernels:
+        from mamba3 import kernels as K
+        if K.eligible(cfg, p, prefix, prec, quant, record):
+            return K.mixer_step_fused(cfg, p, prefix, u, st, prec, phase)
     in_step = phase == "step"
     Bsz = u.shape[0]
     H, P, N, G, R = cfg.nheads, cfg.headdim, cfg.d_state, cfg.ngroups, cfg.mimo_rank
@@ -488,12 +513,12 @@ def block_step(cfg: Config, p: dict, i: int, h: mx.array, res: mx.array | None, 
     pre = f"backbone.layers.{i}"
     _rec(record, f"{pre}.in0", h)
     res = h.astype(F32) if res is None else h + res     # residual stream in fp32 (residual_in_fp32)
-    h = _bf16(rms_norm(norm_input(cfg, res, prec), p[f"{pre}.norm.weight"], cfg.norm_eps), prec.act)
+    h = _bf16(block_rms_norm(norm_input(cfg, res, prec), p[f"{pre}.norm.weight"], cfg.norm_eps, prec), prec.act)
     _rec(record, f"{pre}.mixer.in0", h)
     h, st = mixer(cfg.layer(i), p, f"{pre}.mixer", h, st, prec, quant, phase, record)
     _rec(record, f"{pre}.mixer.out0", h)
     res = h + res
-    h = _bf16(rms_norm(norm_input(cfg, res, prec), p[f"{pre}.norm2.weight"], cfg.norm_eps), prec.act)
+    h = _bf16(block_rms_norm(norm_input(cfg, res, prec), p[f"{pre}.norm2.weight"], cfg.norm_eps, prec), prec.act)
     _rec(record, f"{pre}.mlp.in0", h)
     h = gated_mlp(p, f"{pre}.mlp", h, prec, record, quant)
     _rec(record, f"{pre}.mlp.out0", h)
@@ -511,7 +536,7 @@ def lm_head(cfg: Config, p: dict, h: mx.array, res: mx.array, prec: Precision = 
     x = h + res
     if RESIDUAL_ROT in p:
         x = x @ p[RESIDUAL_ROT].T
-    final_hidden = _bf16(rms_norm(norm_input(cfg, x, prec), p["backbone.norm_f.weight"], cfg.norm_eps), prec.act)
+    final_hidden = _bf16(block_rms_norm(norm_input(cfg, x, prec), p["backbone.norm_f.weight"], cfg.norm_eps, prec), prec.act)
     _rec(record, "lm_head.in0", final_hidden)
     out = None
     if logits:
@@ -659,6 +684,7 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     _rec(record, f"{prefix}.B_norm.out0", B)
     _rec(record, f"{prefix}.C_norm.out0", C)
     B, C = state_dim_rotation(p, prefix, B, "B"), state_dim_rotation(p, prefix, C, "C")
+    Bn, Cn = B, C                                                      # (B, L, R, G, N), before the head broadcast
     B = mx.repeat(B, H // G, axis=3)                                   # (B, L, R, H, N)
     C = mx.repeat(C, H // G, axis=3)
     k = B + w("B_bias").transpose(1, 0, 2)                             # (B, L, R, H, N)
@@ -681,6 +707,33 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
         final_angle = angles[:, -1]
     k_rot = rotate(cfg, k, angles[:, :, None])
     q_rot = rotate(cfg, q, angles[:, :, None])
+
+    if prec.kernels:
+        from mamba3 import kernels as K
+        if K.eligible(cfg, p, prefix, prec, quant, record) and (K.scan2_eligible(cfg) or K.scan_eligible(cfg, chunk_size)):
+            # §5-§7 in fused kernels (mamba3/kernels.py), per-token scalars in (B, L, H). The lazy
+            # q_rot / k_rot above are never evaluated on the MMA paths (only their last token is).
+            mode = K.prefill_scan(cfg)
+            if mode == "mma":
+                q_rot, k_rot = K.qk_rotate(cfg, p, prefix, Bn[:, :, :, 0], Cn[:, :, :, 0], angles)
+            gamma_l = trap * dt
+            sigma_l = mx.concatenate([((1 - trap) * dt)[:, 1:], mx.zeros((Bsz, 1, H), F32)], axis=1)
+            v_prev = up(st.v.astype(F32), xp, 1).transpose(0, 2, 1, 3)              # (B, H, R, P)
+            S0 = st.ssm.astype(F32) + ((1 - trap[:, 0]) * dt[:, 0])[..., None, None] * (
+                v_prev.swapaxes(-1, -2) @ st.k.astype(F32).transpose(0, 2, 1, 3))
+            if mode == "mma_qk":
+                y, S = K.chunk_scan_mma_qk(cfg, p, prefix, x, z, Bn[:, :, :, 0], Cn[:, :, :, 0], angles, A * dt,
+                                           gamma_l, gamma_l + sigma_l, S0, prec)
+                # the new k state: the last token's rotated B rows, without materializing k_rot
+                k_last = rotate(cfg, mx.repeat(Bn[:, -1], H // G, axis=2) + w("B_bias").transpose(1, 0, 2),
+                                angles[:, -1][:, None])
+            else:
+                scan = K.chunk_scan_mma if mode == "mma" else (lambda *a: K.chunk_scan_fused(*a, chunk_size))
+                y, S = scan(cfg, p, prefix, x, z, q_rot, k_rot, A * dt, gamma_l, gamma_l + sigma_l, S0, prec)
+                k_last = k_rot[:, -1]
+            out = _lin(y, w("out_proj.weight"), prec)
+            return out, LayerState(angle=mx.contiguous(final_angle), ssm=S, k=mx.contiguous(k_last),
+                                   v=mx.contiguous(x[:, -1]))
 
     # §5: per-token scalars, heads-first (B, H, L)
     a = (A * dt).transpose(0, 2, 1)                                    # log-decay
