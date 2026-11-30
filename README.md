@@ -19,6 +19,10 @@ done
 uv pip install --python .venv/bin/python "mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@refs/pull/1021/head"
 ```
 
+On Linux with an NVIDIA GPU, install `mlx[cuda13]==0.32.4` instead of `mlx` (the CUDA 12 build fails to compile
+against torch's CUDA 13 headers). `mamba3/__init__.py` turns off TF32 so fp32 matmuls stay fp32. Timings in
+`results/` are from Apple silicon.
+
 Golden files (CUDA dump, not in git) go in `tests/golden/siso-187m/` and `tests/golden/mimo-187m/`:
 `meta.json`, `modules.txt`, `layers_text.npz`, `forward_len{128,1024,2048,4096}.npz`, `decode.npz`.
 Then run `python scripts/trim_golden.py tests/golden/<model>` to write `decode_trimmed.npz`, the file
@@ -35,7 +39,8 @@ the tests read.
 | `tests/test_reference_golden.py` | torch reference vs CUDA golden (suite in `tests/_golden_suite.py`, tolerances derived there) |
 | `tests/test_mlx_parity.py` | MLX vs golden (CUDA_BF16), vs torch fp32/fp64, chunked vs loop, quant hooks |
 | `tests/test_precision.py` | native bf16/fp16 and wrapped angles vs fp32/fp64 |
-| `tests/test_studies.py` | smoke tests: g64 packing, GPTQ, rotations, real kernels, spec-decode model |
+| `tests/test_studies.py` | smoke tests: g64 packing, GPTQ, rotations, real kernels, rank budget |
+| `tests/test_speculative.py` | speculative decoding: rebuilt states vs forward, draft state basis, output = greedy |
 | `tests/test_kernels.py` | fused Metal kernels vs the op-by-op path (decode step, chunk scans, rank-truncated, x Hadamard, W4 deploy weights, fallbacks, pipelined generation) |
 
 ## Results
@@ -70,7 +75,8 @@ the results of the command it points to.
 | `eval.rank contrib` | `rank_contrib.{json,csv,png}`, `rank_contrib_layer.csv` |
 | `eval.rank prune` ← contrib | `rank_prune.{json,csv,png}` |
 | `eval.spec_decode heads` | `draft_heads.{json,csv}` |
-| `eval.spec_decode spec` | `spec_decode.{json,csv}`, `spec_decode_verify_timing.csv` |
+| `eval.spec_decode spec` | `spec_decode.{json,csv}` |
+| `eval.spec_decode context` | `spec_context.{json,csv,png}` |
 | `eval.kernels baseline` | `kernels_baseline.{json,csv}` (vs mlx-lm PR #1021 if installed; `--no-pr` to skip) |
 | `eval.kernels breakdown` | `kernels_breakdown.{json,csv,png}` |
 | `eval.kernels deploy` ← deploy_table | `kernels_deploy.{json,csv}` |
@@ -78,7 +84,8 @@ the results of the command it points to.
 Model code: `mamba3/model.py` (MLX), `mamba3/reference_torch.py`, `mamba3/quant.py` (quantizers,
 GPTQ, Hadamard, real-kernel export), `mamba3/convert.py`, `mamba3/kernels.py` (fused Metal kernels:
 decode step, q/k rotation, chunk scan; on with `Precision.kernels`, e.g. `M.NATIVE_BF16_K`),
-`mamba3/generate.py` (greedy generation, pipelined decode). Math with line citations into the
+`mamba3/generate.py` (greedy generation, pipelined decode), `mamba3/speculative.py` (greedy
+self-speculative decoding). Math with line citations into the
 vendored upstream sources (`third_party/mamba_ref/`): `docs/mamba3_math.md`.
 
 ## CUDA golden dump environment

@@ -371,9 +371,9 @@ def paley12() -> np.ndarray:
 
 
 def residual_rotation(d: int, seed: int = 0) -> np.ndarray:
-    """Q = diag(±1) (H12 ⊗ H64) / sqrt(768): d_model = 768 is not a power of two."""
-    assert d == 768, "H12 ⊗ H64 is built for d_model = 768"
-    H = np.kron(paley12(), sylvester(64)) / np.sqrt(d)
+    """Q = diag(±1) H / sqrt(d): H = H_d for a power of two (1.5B: 2048), else H12 ⊗ H_{d/12} (187M: 768)."""
+    H = sylvester(d) if d & (d - 1) == 0 else np.kron(paley12(), sylvester(d // 12))
+    H = H / np.sqrt(d)
     s = np.random.default_rng(seed).choice([-1.0, 1.0], d)
     Q = s[:, None] * H
     assert np.allclose(Q @ Q.T, np.eye(d), atol=1e-10)
