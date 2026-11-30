@@ -1,0 +1,103 @@
+{
+  "meta": {
+    "system": {
+      "chip": "Apple M4 Pro",
+      "macos": "27.2.1",
+      "memory_gb": 24.0,
+      "mlx": "0.32.4",
+      "device": "Device(gpu, 0)",
+      "git_commit": "a3cc6e2",
+      "python": "3.13.5"
+    },
+    "precision": "native_bf16",
+    "load_avg_at_end": [
+      4.00146484375,
+      3.85302734375,
+      4.65380859375
+    ]
+  },
+  "decode": [
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "step_ms": 16.84270850091707,
+      "without_ssm_core_ms": 13.571104500442743,
+      "ssm_core_ms": 3.2716040004743263,
+      "lm_head_ms": 2.3362294959952123
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "step_ms": 14.384937509021256,
+      "without_ssm_core_ms": 13.398937502643093,
+      "ssm_core_ms": 0.9860000063781627,
+      "lm_head_ms": 2.3362294959952123
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "step_ms": 17.376062503899448,
+      "without_ssm_core_ms": 13.626958498207387,
+      "ssm_core_ms": 3.749104005692061,
+      "lm_head_ms": 2.3316459992202
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "step_ms": 14.617938002629671,
+      "without_ssm_core_ms": 13.443812495097518,
+      "ssm_core_ms": 1.1741255075321533,
+      "lm_head_ms": 2.3316459992202
+    }
+  ],
+  "prefill_per_layer": [
+    {
+      "model": "siso-1.5b",
+      "L": 1024,
+      "mixer_opbyop_ms": 17.778957990230992,
+      "mixer_kernels_ms": 10.183042002609,
+      "mixer_kernels_qk_materialized_ms": 10.526917001698166,
+      "mixer_kernels_v1_scan_ms": 18.04454199736938,
+      "scan_mma_qk_ms": 2.1474579989444464,
+      "scan_mma_ms": 1.9218749948777258,
+      "qk_rotate_ms": 0.5424160044640303,
+      "in_proj_ms": 5.128624994540587
+    },
+    {
+      "model": "siso-1.5b",
+      "L": 4096,
+      "mixer_opbyop_ms": 70.45345799997449,
+      "mixer_kernels_ms": 39.88829199806787,
+      "mixer_kernels_qk_materialized_ms": 40.04987499502022,
+      "mixer_kernels_v1_scan_ms": 70.82204199105036,
+      "scan_mma_qk_ms": 8.622374996775761,
+      "scan_mma_ms": 7.397959008812904,
+      "qk_rotate_ms": 1.8109579978045076,
+      "in_proj_ms": 19.829708006000146
+    },
+    {
+      "model": "mimo-1.5b",
+      "L": 1024,
+      "mixer_opbyop_ms": 56.755792000330985,
+      "mixer_kernels_ms": 15.766042008181103,
+      "mixer_kernels_qk_materialized_ms": 17.117999988840893,
+      "mixer_kernels_v1_scan_ms": 42.06804100249428,
+      "scan_mma_qk_ms": 6.980459002079442,
+      "scan_mma_ms": 6.9374579907162115,
+      "qk_rotate_ms": 1.728540999465622,
+      "in_proj_ms": 5.5514999985462055
+    },
+    {
+      "model": "mimo-1.5b",
+      "L": 4096,
+      "mixer_opbyop_ms": 241.033124999376,
+      "mixer_kernels_ms": 66.36133400024846,
+      "mixer_kernels_qk_materialized_ms": 70.34091600507963,
+      "mixer_kernels_v1_scan_ms": 186.28908300888725,
+      "scan_mma_qk_ms": 30.939040996599942,
+      "scan_mma_ms": 29.87520900205709,
+      "qk_rotate_ms": 6.5710000053513795,
+      "in_proj_ms": 21.54504098871257
+    }
+  ]
+}

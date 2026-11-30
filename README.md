@@ -80,6 +80,10 @@ the results of the command it points to.
 | `eval.kernels baseline` | `kernels_baseline.{json,csv}` (vs mlx-lm PR #1021 if installed; `--no-pr` to skip) |
 | `eval.kernels breakdown` | `kernels_breakdown.{json,csv,png}` |
 | `eval.kernels deploy` ← deploy_table | `kernels_deploy.{json,csv}` |
+| `eval.kernels baseline --models siso-1.5b mimo-1.5b --out results/1.5b` | `1.5b/kernels_baseline.{json,csv}` |
+| `eval.kernels breakdown --models siso-1.5b mimo-1.5b --out results/1.5b` | `1.5b/kernels_breakdown.{json,csv,png}` |
+| `eval.spec_decode spec --models siso-1.5b mimo-1.5b --prec native_bf16 --drafts rtn --out results/1.5b/native_bf16` | `1.5b/native_bf16/spec_decode.{json,csv}` (op-by-op path) |
+| `eval.spec_decode spec --models siso-1.5b mimo-1.5b --prec native_bf16_kernels --drafts rtn --out results/1.5b/v2` | `1.5b/v2/spec_decode.{json,csv}` (fused kernels incl. the verify pass; `1.5b/spec_decode.*` is the same run before the fused verify) |
 
 Model code: `mamba3/model.py` (MLX), `mamba3/reference_torch.py`, `mamba3/quant.py` (quantizers,
 GPTQ, Hadamard, real-kernel export), `mamba3/convert.py`, `mamba3/kernels.py` (fused Metal kernels:

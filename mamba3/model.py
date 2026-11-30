@@ -736,7 +736,7 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     k_rot = rotate(cfg, k, angles[:, :, None])
     q_rot = rotate(cfg, q, angles[:, :, None])
 
-    if prec.kernels and scan is None:      # the fused scan does not expose its per-token inputs
+    if prec.kernels:
         from mamba3 import kernels as K
         if K.eligible(cfg, p, prefix, prec, quant, record) and (K.scan2_eligible(cfg) or K.scan_eligible(cfg, chunk_size)):
             # §5-§7 in fused kernels (mamba3/kernels.py), per-token scalars in (B, L, H). The lazy
@@ -749,6 +749,14 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
             v_prev = up(st.v.astype(F32), xp, 1).transpose(0, 2, 1, 3)              # (B, H, R, P)
             S0 = st.ssm.astype(F32) + ((1 - trap[:, 0]) * dt[:, 0])[..., None, None] * (
                 v_prev.swapaxes(-1, -2) @ st.k.astype(F32).transpose(0, 2, 1, 3))
+            if scan is not None:
+                # The per-token scan inputs (speculative-decoding rollback, M.state_at) come from the prep
+                # above, not from inside the fused scan; same values as the op-by-op branch below. They
+                # materialize k_rot, so this is meant for short calls (a verify pass of k + 1 tokens).
+                hf = lambda t: t.transpose(0, 3, 1, 2, 4)                  # noqa: E731
+                scan[prefix] = Scan(S0=S0, a=(A * dt).transpose(0, 2, 1), gamma=gamma_l.transpose(0, 2, 1),
+                                    sigma=sigma_l.transpose(0, 2, 1), x_r=hf(up(x, xp, 2)), k_r=hf(k_rot),
+                                    angle=wrap_angle(angles) if prec.wrap_angles else angles, k=k_rot, v=x)
             if mode == "mma_qk":
                 y, S = K.chunk_scan_mma_qk(cfg, p, prefix, x, z, Bn[:, :, :, 0], Cn[:, :, :, 0], angles, A * dt,
                                            gamma_l, gamma_l + sigma_l, S0, prec)
@@ -756,8 +764,8 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
                 k_last = rotate(cfg, mx.repeat(Bn[:, -1], H // G, axis=2) + w("B_bias").transpose(1, 0, 2),
                                 angles[:, -1][:, None])
             else:
-                scan = K.chunk_scan_mma if mode == "mma" else (lambda *a: K.chunk_scan_fused(*a, chunk_size))
-                y, S = scan(cfg, p, prefix, x, z, q_rot, k_rot, A * dt, gamma_l, gamma_l + sigma_l, S0, prec)
+                scan_fn = K.chunk_scan_mma if mode == "mma" else (lambda *a: K.chunk_scan_fused(*a, chunk_size))
+                y, S = scan_fn(cfg, p, prefix, x, z, q_rot, k_rot, A * dt, gamma_l, gamma_l + sigma_l, S0, prec)
                 k_last = k_rot[:, -1]
             out = _lin(y, w("out_proj.weight"), prec)
             return out, LayerState(angle=mx.contiguous(final_angle), ssm=S, k=mx.contiguous(k_last),

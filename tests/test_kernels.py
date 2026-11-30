@@ -10,6 +10,7 @@ cfg.chunk_size), so they are not bit-exact. Tolerances:
 Fallbacks (emulation flags, quant hooks, record) must be bit-identical to the op-by-op path.
 """
 
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,7 +23,9 @@ from mamba3 import kernels as K
 from mamba3 import model as M
 
 ROOT = Path(__file__).resolve().parent.parent
-MODELS = ("siso-187m", "mimo-187m")
+# Other sizes: MAMBA3_KERNEL_TEST_MODELS="siso-1.5b mimo-1.5b" pytest tests/test_kernels.py
+MODELS = tuple(os.environ.get("MAMBA3_KERNEL_TEST_MODELS", "siso-187m mimo-187m").split())
+MIMO = next((m for m in MODELS if m.startswith("mimo")), "mimo-187m")
 PARITY_FACTOR = 4
 MIXER_TOL = 1e-5
 
@@ -135,17 +138,21 @@ def test_rank_truncated_mimo():
     """Per-layer ranks 1..4 (eval/rank.py truncate_layers): R is a kernel template parameter; a rank-3
     layer takes the scalar scan (32 % 3 != 0), the others the default MMA scan."""
     from eval.rank import truncate_layers
-    cfg, p = _load("mimo-187m", M.FP32)
+    cfg, p = _load(MIMO, M.FP32)
     keep = [[0, 1, 2, 3], [0], [1, 2], [0, 2, 3]] * (cfg.n_layer // 4)
     c, q = truncate_layers(cfg, p, keep)
     ids = _ids(c, 2, 70)
     _, l0, k0 = M.forward_chunked(c, q, ids, prec=M.FP32)
     _, l1, k1 = M.forward_chunked(c, q, ids, prec=M.FP32_K)
-    assert rel(l1, l0) < 1e-5
+    _, l2, k2 = M.forward_chunked(c, q, ids, prec=M.FP32, chunk_size=c.chunk_size // 2)   # reassociation floor
+    assert rel(l1, l0) <= PARITY_FACTOR * rel(l2, l0)
     tok = _ids(c, 2, 1, seed=9)[:, 0]
     _, s0, _ = M.step(c, q, tok, k0, M.FP32)
     _, s1, _ = M.step(c, q, tok, k1, M.FP32_K)
-    assert rel(s1, s0) < 1e-5
+    _, s2, _ = M.step(c, q, tok, k2, M.FP32)                        # prefill reassociation floor
+    _, s3, _ = M.compile_step(c, q, M.FP32)(tok, k0)                 # decode reassociation floor
+    # kernel prefill + kernel decode stack both reassociations: compare with the sum of the two floors
+    assert rel(s1, s0) <= PARITY_FACTOR * (rel(s2, s0) + rel(s3, s0))
 
 
 def test_fallbacks_are_bit_identical(fp32):
@@ -233,3 +240,21 @@ def test_quantized_deploy_model_within_noise_floor(model):
         e_k.append(rel(lb, la))
         e_f.append(rel(lc, la))
     assert np.mean(e_k) <= PARITY_FACTOR * np.mean(e_f)
+
+
+def test_scan_inputs_from_the_kernel_path(fp32):
+    """With `scan` (speculative-decoding rollback), the kernel path fills the same per-token Scan as the
+    op-by-op path, and M.state_at on it rebuilds the state after every token."""
+    cfg, p = fp32
+    cache = _prefilled(cfg, p, M.FP32, B=1)
+    ids = _ids(cfg, 1, 9, seed=4)
+    s0, s1 = {}, {}
+    _, l0, c0 = M.forward_chunked(cfg, p, ids, cache, M.FP32, scan=s0)
+    _, l1, c1 = M.forward_chunked(cfg, p, ids, cache, M.FP32_K, scan=s1)
+    assert rel(l1, l0) < MIXER_TOL
+    for pre in s0:
+        for name, a, b in zip(M.Scan._fields, s0[pre], s1[pre]):
+            assert a.shape == b.shape and rel(b, a) < MIXER_TOL, (pre, name)
+        st = M.state_at(s1[pre], 8)
+        i = int(pre.split(".")[2])
+        assert rel(st.ssm, c1[i].ssm) < MIXER_TOL

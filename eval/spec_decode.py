@@ -13,7 +13,10 @@ spec: greedy speculative decoding of 128 tokens after 8 prompts, per draft x syn
 context: acceptance (k = 4, rebuild) at 16 fixed text points after 128 / 1024 / 4096 / 8192 tokens of
   history, synced draft vs draft on its own state.
   --models takes any converted checkpoint under weights/ (e.g. siso-1.5b); --prec native_bf16_kernels
-  runs the draft and target steps on the fused Metal kernels (mamba3/kernels.py; Apple silicon only).
+  runs the draft and target steps and the verify pass on the fused Metal kernels (mamba3/kernels.py;
+  Apple silicon only; the rebuild / states rollbacks get their per-token scan inputs from the kernel
+  path's prep);
+  --drafts rtn skips the GPTQ drafts (fp32 copy + float64 Hessians: ~15 GB extra at 1.5B).
 """
 
 from __future__ import annotations
@@ -86,14 +89,21 @@ K = (2, 4, 8)
 N_NEW = 128
 
 
+DRAFTS = "all"   # "rtn": skip the GPTQ drafts (their fp32 copy + float64 Hessians do not fit in 24 GB at 1.5B)
+
+
 def spec_drafts(cfg, p, model: str) -> list[tuple[str, dict]]:
     """The target's own weights quantized, run with real kernels: RTN W8, RTN W4 with a W8 lm_head,
-    and the deploy pipeline's W4 / W3 (GPTQ + residual Hadamard, W8 vocab)."""
+    and (DRAFTS == "all") the deploy pipeline's W4 / W3 (GPTQ + residual Hadamard, W8 vocab)."""
+    rtn = [("W8 all (tied)", quantize_params(p, bits=8)),
+           ("W4 blocks, emb W4 + lm_head W8 (untied)", quantize_params(p, embedding_bits=4, lm_head_bits=8))]
+    if DRAFTS == "rtn":
+        return rtn
     _, p32 = M.load_model(f"weights/{model}-mlx")
     cal, hessians = train_windows(), {}
     gptq = [(build_name(b, "gptq", True, False, 8), build(cfg, p32, cal, b, "gptq", True, False, 8, hessians)[1]) for b in (4, 3)]
-    return [("W8 all (tied)", quantize_params(p, bits=8)),
-            ("W4 blocks, emb W4 + lm_head W8 (untied)", quantize_params(p, embedding_bits=4, lm_head_bits=8)), *gptq]
+    del p32
+    return [*rtn, *gptq]
 
 
 def _ms_per_token(results) -> float:
@@ -195,14 +205,16 @@ def plot_context(rows, path: Path) -> None:
 
 
 def main():
-    global PREC
+    global PREC, DRAFTS
     ap = argparse.ArgumentParser()
     ap.add_argument("study", choices=["heads", "spec", "context"])
     ap.add_argument("--models", nargs="+", default=list(MODELS))
     ap.add_argument("--out", type=Path, default=Path("results"))
     ap.add_argument("--prec", default=PREC.name, choices=["native_bf16", "native_bf16_kernels"])
+    ap.add_argument("--drafts", default=DRAFTS, choices=["all", "rtn"],
+                    help="rtn: only the RTN W8 and W4 drafts (no GPTQ; for models too large for GPTQ in memory)")
     args = ap.parse_args()
-    PREC = M.PRECISIONS[args.prec]
+    PREC, DRAFTS = M.PRECISIONS[args.prec], args.drafts
     mx.set_cache_limit(2 * 2**30)
     {"heads": main_heads, "spec": main_spec, "context": main_context}[args.study](args)
 

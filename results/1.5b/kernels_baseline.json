@@ -1,0 +1,598 @@
+{
+  "meta": {
+    "system": {
+      "chip": "Apple M4 Pro",
+      "macos": "27.2.1",
+      "memory_gb": 24.0,
+      "mlx": "0.32.4",
+      "device": "Device(gpu, 0)",
+      "git_commit": "a3cc6e2",
+      "python": "3.13.5"
+    },
+    "load_avg_at_start": [
+      3.79052734375,
+      4.322265625,
+      5.61962890625
+    ],
+    "implementations": "Fused Metal kernels (mamba3/kernels.py) vs the op-by-op MLX path vs the mlx-lm community port.\n\n    python -m eval.kernels baseline    # end to end: decode (batch 1/4/16, sync and pipelined), prefill, memory, quality\n    python -m eval.kernels breakdown   # where the time goes: decode components, prefill per layer\n    python -m eval.kernels deploy      # kernels on the W4 / W3 deploy models (needs results/deploy_table.json)\n    python -m eval.kernels baseline --models siso-1.5b mimo-1.5b --suffix _1.5b   # other sizes\n\nImplementations, all native bf16 on the same converted weights:\n  mlx-lm PR #1021  ml-explore/mlx-lm#1021 \"Add Mamba3\" (installed from refs/pull/1021/head), unmodified:\n                   one per-token loop of MLX ops for prefill and decode. Prefill is fed in 512-token\n                   pieces (evaluated after each, as mlx-lm's generate does with prefill_step_size).\n                   Run as mlx-lm runs it: every parameter bf16. Skipped if mlx_lm is not installed.\n  op-by-op         this repo's MLX model, Precision native_bf16 (compiled decode step, chunked prefill).\n  kernels          the same with Precision native_bf16_kernels: fused decode step, MMA chunk scan with\n                   q/k built inside it, mx.fast.rms_norm block norms.",
+    "load_avg_at_end": [
+      3.96728515625,
+      3.830078125,
+      4.69091796875
+    ]
+  },
+  "rows": [
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "phase": "prefill",
+      "L": 128,
+      "batch": 1,
+      "ms": 89.13804100302514,
+      "tokens_per_s": 1435.9750176207706,
+      "peak_mem_gb": 3.188736656
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "phase": "prefill",
+      "L": 128,
+      "batch": 1,
+      "ms": 71.68529200134799,
+      "tokens_per_s": 1785.5824594756907,
+      "peak_mem_gb": 3.123665488
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "phase": "prefill",
+      "L": 1024,
+      "batch": 1,
+      "ms": 617.8507079894189,
+      "tokens_per_s": 1657.3583015422178,
+      "peak_mem_gb": 3.819148088
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "phase": "prefill",
+      "L": 1024,
+      "batch": 1,
+      "ms": 431.80287499853875,
+      "tokens_per_s": 2371.4524828105077,
+      "peak_mem_gb": 3.283137104
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "phase": "prefill",
+      "L": 4096,
+      "batch": 1,
+      "ms": 2537.738458995591,
+      "tokens_per_s": 1614.0355147634687,
+      "peak_mem_gb": 4.606998296
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "phase": "prefill",
+      "L": 4096,
+      "batch": 1,
+      "ms": 1725.6074160104617,
+      "tokens_per_s": 2373.6569291466044,
+      "peak_mem_gb": 3.844305488
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 1,
+      "ms": 16.72679199691629,
+      "tokens_per_s": 59.78432685624102,
+      "peak_mem_gb": 3.09260564
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 1,
+      "ms": 14.369687502039596,
+      "tokens_per_s": 69.59093577073702,
+      "peak_mem_gb": 3.0739876
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 1,
+      "ms": 14.977268390623522,
+      "tokens_per_s": 66.76784937806465,
+      "peak_mem_gb": 3.172665564
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 1,
+      "ms": 13.91307844920675,
+      "tokens_per_s": 71.87481934000125,
+      "peak_mem_gb": 3.147617304
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 4,
+      "ms": 21.092416500323452,
+      "tokens_per_s": 189.64161834840783,
+      "peak_mem_gb": 3.379838636
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 4,
+      "ms": 16.271208500256762,
+      "tokens_per_s": 245.83300004648575,
+      "peak_mem_gb": 3.296657424
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 4,
+      "ms": 19.35764925389094,
+      "tokens_per_s": 206.63666065733622,
+      "peak_mem_gb": 3.708681916
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 4,
+      "ms": 15.778480304675213,
+      "tokens_per_s": 253.50983889207552,
+      "peak_mem_gb": 3.617259568
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 16,
+      "ms": 55.99106250156183,
+      "tokens_per_s": 285.7598924748694,
+      "peak_mem_gb": 4.481044716
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 16,
+      "ms": 36.15749999880791,
+      "tokens_per_s": 442.50846990327074,
+      "peak_mem_gb": 4.22641256
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 16,
+      "ms": 54.574923503935224,
+      "tokens_per_s": 293.1749413967807,
+      "peak_mem_gb": 5.830775148
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "kernels",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 16,
+      "ms": 35.71482682423266,
+      "tokens_per_s": 447.9932124196647,
+      "peak_mem_gb": 5.508411536
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "prefill",
+      "L": 128,
+      "batch": 1,
+      "ms": 1049.2150829959428,
+      "tokens_per_s": 121.99595876424793,
+      "peak_mem_gb": 3.40646334
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "prefill",
+      "L": 1024,
+      "batch": 1,
+      "ms": 8943.744875010452,
+      "tokens_per_s": 114.49342689337426,
+      "peak_mem_gb": 4.250338204
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "prefill",
+      "L": 4096,
+      "batch": 1,
+      "ms": 35568.88970801083,
+      "tokens_per_s": 115.1568135419616,
+      "peak_mem_gb": 4.250445724
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 1,
+      "ms": 19.97608300007414,
+      "tokens_per_s": 50.0598640882844
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 1,
+      "ms": 16.578041671891697,
+      "tokens_per_s": 60.32075559898695
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 4,
+      "ms": 29.185353996581398,
+      "tokens_per_s": 137.0550448169495
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 4,
+      "ms": 25.01513314064141,
+      "tokens_per_s": 159.9032064914861
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 16,
+      "ms": 81.54597899556393,
+      "tokens_per_s": 196.2083256229028
+    },
+    {
+      "model": "siso-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 16,
+      "ms": 78.62020442189532,
+      "tokens_per_s": 203.51002795846307
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "phase": "prefill",
+      "L": 128,
+      "batch": 1,
+      "ms": 184.2840830067871,
+      "tokens_per_s": 694.5797917625138,
+      "peak_mem_gb": 3.379071564
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "phase": "prefill",
+      "L": 128,
+      "batch": 1,
+      "ms": 86.44258299318608,
+      "tokens_per_s": 1480.7516801075892,
+      "peak_mem_gb": 3.139249768
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "phase": "prefill",
+      "L": 1024,
+      "batch": 1,
+      "ms": 1371.9494999968447,
+      "tokens_per_s": 746.3831576908298,
+      "peak_mem_gb": 4.44935434
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "phase": "prefill",
+      "L": 1024,
+      "batch": 1,
+      "ms": 553.8592910015723,
+      "tokens_per_s": 1848.8450345362053,
+      "peak_mem_gb": 3.307000424
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "phase": "prefill",
+      "L": 4096,
+      "batch": 1,
+      "ms": 6580.353082987131,
+      "tokens_per_s": 622.4590000481605,
+      "peak_mem_gb": 7.14664684
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "phase": "prefill",
+      "L": 4096,
+      "batch": 1,
+      "ms": 2285.9880829928443,
+      "tokens_per_s": 1791.7853686435083,
+      "peak_mem_gb": 3.896554088
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 1,
+      "ms": 17.254479498660658,
+      "tokens_per_s": 57.95596442521624,
+      "peak_mem_gb": 3.111162824
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 1,
+      "ms": 14.601895505620632,
+      "tokens_per_s": 68.48425943159744,
+      "peak_mem_gb": 3.08715062
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 1,
+      "ms": 15.396777343767099,
+      "tokens_per_s": 64.948656311174,
+      "peak_mem_gb": 3.192735952
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 1,
+      "ms": 14.126169433609448,
+      "tokens_per_s": 70.79059929868653,
+      "peak_mem_gb": 3.16411754
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 4,
+      "ms": 23.03970900538843,
+      "tokens_per_s": 173.61330384270465,
+      "peak_mem_gb": 3.424032728
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 4,
+      "ms": 16.902416507946327,
+      "tokens_per_s": 236.6525519069703,
+      "peak_mem_gb": 3.31985718
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 4,
+      "ms": 20.871925292965443,
+      "tokens_per_s": 191.64499411791866,
+      "peak_mem_gb": 3.757460472
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 4,
+      "ms": 16.433443031246497,
+      "tokens_per_s": 243.40608309496753,
+      "peak_mem_gb": 3.655041084
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 16,
+      "ms": 61.20300000475254,
+      "tokens_per_s": 261.4250935208661,
+      "peak_mem_gb": 4.537260472
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 16,
+      "ms": 38.76891700201668,
+      "tokens_per_s": 412.70175277704334,
+      "peak_mem_gb": 4.291129372
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "op-by-op",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 16,
+      "ms": 59.697608886722264,
+      "tokens_per_s": 268.0174348416602,
+      "peak_mem_gb": 5.949244536
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "kernels",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 16,
+      "ms": 38.31212288281449,
+      "tokens_per_s": 417.62238153545525,
+      "peak_mem_gb": 5.63240566
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "prefill",
+      "L": 128,
+      "batch": 1,
+      "ms": 1029.8058330081403,
+      "tokens_per_s": 124.29527576679418,
+      "peak_mem_gb": 3.418326824
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "prefill",
+      "L": 1024,
+      "batch": 1,
+      "ms": 8887.151917006122,
+      "tokens_per_s": 115.2225155553504,
+      "peak_mem_gb": 4.288315712
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "prefill",
+      "L": 4096,
+      "batch": 1,
+      "ms": 35567.20095900528,
+      "tokens_per_s": 115.16228124673195,
+      "peak_mem_gb": 4.288338496
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 1,
+      "ms": 20.554729002469685,
+      "tokens_per_s": 48.65060492307383
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 1,
+      "ms": 17.153130210999734,
+      "tokens_per_s": 58.298397301195386
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 4,
+      "ms": 30.65177100506844,
+      "tokens_per_s": 130.49816923591717
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 4,
+      "ms": 26.658099609335295,
+      "tokens_per_s": 150.04820518411057
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode sync",
+      "L": 128,
+      "batch": 16,
+      "ms": 86.01883300434565,
+      "tokens_per_s": 186.00577851587087
+    },
+    {
+      "model": "mimo-1.5b",
+      "impl": "mlx-lm PR #1021",
+      "phase": "decode pipelined",
+      "L": 128,
+      "batch": 16,
+      "ms": 83.0474606171947,
+      "tokens_per_s": 192.66091799906587
+    }
+  ],
+  "per_model": {
+    "siso-1.5b": {
+      "weights": {
+        "embedding (= tied lm_head)": 525336576,
+        "ssm_mixers": 1256755200,
+        "mlps": 1207959552,
+        "norms": 401408,
+        "total": 2990452736,
+        "decode_bytes_per_token": 2990456832,
+        "note": "Per decode token: all of mixers+mlps+norms, the full lm_head matrix once, plus one embedding row for the gather (a tied lm_head is the embedding: counted once)."
+      },
+      "state": {
+        "ours_mb": 51.707904,
+        "pr1021_mb": 100.859904
+      },
+      "quality": {
+        "kl_kernels_vs_opbyop": 0.0015515306307780554,
+        "dnll_kernels_vs_opbyop": -0.00017553824000060558,
+        "kl_bf16_vs_fp32": 0.0012245166423937928,
+        "dnll_bf16_vs_fp32": 0.001051517901942134
+      }
+    },
+    "mimo-1.5b": {
+      "weights": {
+        "embedding (= tied lm_head)": 525336576,
+        "ssm_mixers": 1341689856,
+        "mlps": 1132462080,
+        "norms": 401408,
+        "total": 2999889920,
+        "decode_bytes_per_token": 2999894016,
+        "note": "Per decode token: all of mixers+mlps+norms, the full lm_head matrix once, plus one embedding row for the gather (a tied lm_head is the embedding: counted once)."
+      },
+      "state": {
+        "ours_mb": 54.0672,
+        "pr1021_mb": 100.859904
+      },
+      "quality": {
+        "kl_kernels_vs_opbyop": 0.0005060015589828101,
+        "dnll_kernels_vs_opbyop": 0.000272123608738184,
+        "kl_bf16_vs_fp32": 0.0003704765399292608,
+        "dnll_bf16_vs_fp32": 7.731863297522068e-05
+      }
+    }
+  }
+}

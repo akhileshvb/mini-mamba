@@ -3,6 +3,7 @@
     python -m eval.kernels baseline    # end to end: decode (batch 1/4/16, sync and pipelined), prefill, memory, quality
     python -m eval.kernels breakdown   # where the time goes: decode components, prefill per layer
     python -m eval.kernels deploy      # kernels on the W4 / W3 deploy models (needs results/deploy_table.json)
+    python -m eval.kernels baseline --models siso-1.5b mimo-1.5b --suffix _1.5b   # other sizes
 
 Implementations, all native bf16 on the same converted weights:
   mlx-lm PR #1021  ml-explore/mlx-lm#1021 "Add Mamba3" (installed from refs/pull/1021/head), unmodified:
@@ -132,7 +133,7 @@ def main_baseline(args):
     extra = {}
     ev = windows(2049, 2, skip=4)
     decode_modes = [(B, pipelined) for B in BATCHES for pipelined in (False, True)]
-    for model in MODELS:
+    for model in args.models:
         cfg, p = M.load_model(f"weights/{model}-mlx", prec=REF)
         for L in PREFILL_LENS:
             for name, prec in (("op-by-op", REF), ("kernels", KER)):
@@ -172,8 +173,8 @@ def main_baseline(args):
             _print(rows, model, f"decode {'pipelined' if pipelined else 'sync'}", B)
         print(f"[{model}] quality: {q}\n[{model}] state per sequence: {extra[model]['state']}", flush=True)
     meta["load_avg_at_end"] = os.getloadavg()
-    write_json(args.out / "kernels_baseline.json", {"meta": meta, "rows": rows, "per_model": extra})
-    write_csv(args.out / "kernels_baseline.csv", rows)
+    write_json(args.out / f"kernels_baseline{args.suffix}.json", {"meta": meta, "rows": rows, "per_model": extra})
+    write_csv(args.out / f"kernels_baseline{args.suffix}.csv", rows)
 
 
 def _print(rows, model, phase, key):
@@ -256,7 +257,7 @@ def prefill_breakdown(cfg, p, L) -> dict:
 
 def main_breakdown(args):
     dec, pre = [], []
-    for model in MODELS:
+    for model in args.models:
         cfg, p = M.load_model(f"weights/{model}-mlx", prec=REF)
         for r in decode_breakdown(cfg, p):
             dec.append({"model": model, **r})
@@ -267,12 +268,12 @@ def main_breakdown(args):
             pre.append({"model": model, **r})
             print(f"[{model}] prefill per layer L={L}: " + ", ".join(f"{k} {v:.1f}" for k, v in r.items() if k != "L"), flush=True)
             mx.clear_cache()
-    write_json(args.out / "kernels_breakdown.json", {"meta": {"system": system_info(), "precision": "native_bf16",
+    write_json(args.out / f"kernels_breakdown{args.suffix}.json", {"meta": {"system": system_info(), "precision": "native_bf16",
                                                               "load_avg_at_end": os.getloadavg()},
                                                      "decode": dec, "prefill_per_layer": pre})
-    write_csv(args.out / "kernels_breakdown.csv", [{"part": "decode", **r} for r in dec] +
+    write_csv(args.out / f"kernels_breakdown{args.suffix}.csv", [{"part": "decode", **r} for r in dec] +
               [{"part": "prefill_per_layer", **r} for r in pre])
-    plot_breakdown(dec, pre, args.out / "kernels_breakdown.png")
+    plot_breakdown(dec, pre, args.out / f"kernels_breakdown{args.suffix}.png")
 
 
 def plot_breakdown(dec, pre, path: Path):
@@ -320,7 +321,7 @@ def main_deploy(args):
     from eval.quant_study import pipeline_models
     rows = []
     ev = windows(2049, 2, skip=4)
-    for model in MODELS:
+    for model in args.models:
         cfg, p_bf = M.load_model(f"weights/{model}-mlx", prec=REF)
         _, deploy = pipeline_models(args.out, model)
         configs = [("bf16", p_bf)] + [(name, real) for name, _, _, _, real in deploy]
@@ -346,11 +347,11 @@ def main_deploy(args):
                       flush=True)
         del configs, p_bf
         mx.clear_cache()
-    write_json(args.out / "kernels_deploy.json", {"meta": {"system": system_info(), "load_avg_at_end": os.getloadavg(),
+    write_json(args.out / f"kernels_deploy{args.suffix}.json", {"meta": {"system": system_info(), "load_avg_at_end": os.getloadavg(),
                                                            "precision": "native_bf16", "decode": "compiled, batch 1, 128-token prompt",
                                                            "quality": "kernels vs op-by-op, same weights, 2 x 2048 WikiText-103 test"},
                                                   "rows": rows})
-    write_csv(args.out / "kernels_deploy.csv", rows)
+    write_csv(args.out / f"kernels_deploy{args.suffix}.csv", rows)
 
 
 def main():
@@ -358,6 +359,8 @@ def main():
     ap.add_argument("study", choices=["baseline", "breakdown", "deploy"])
     ap.add_argument("--out", type=Path, default=Path("results"))
     ap.add_argument("--no-pr", action="store_true", help="skip the mlx-lm PR #1021 baseline")
+    ap.add_argument("--models", nargs="+", default=list(MODELS), help="weights/<model>-mlx, e.g. mimo-1.5b")
+    ap.add_argument("--suffix", default="", help="appended to the output file names, e.g. _1.5b")
     args = ap.parse_args()
     mx.set_cache_limit(2 * 2**30)
     {"baseline": main_baseline, "breakdown": main_breakdown, "deploy": main_deploy}[args.study](args)
