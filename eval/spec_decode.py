@@ -2,6 +2,7 @@
 
     python -m eval.spec_decode heads   # blocks W4 g64 with embedding / lm_head at bf16 / W4 / W8 (tied or untied)
     python -m eval.spec_decode spec    # mamba3/speculative.py, target = bf16, quantized self-drafts: measured ms/token
+    python -m eval.spec_decode context # acceptance vs prompt length, synced vs own-state draft
 
 heads: per config, stored MB, bytes read per decode token, compiled decode ms/token, and KL / ΔNLL /
   top-1 vs bf16 on 2 x 2048 test windows (each model scored with its own lm_head).
@@ -9,6 +10,8 @@ spec: greedy speculative decoding of 128 tokens after 8 prompts, per draft x syn
   acceptance (accepted / drafted), tokens per round, measured ms/token and speedup over the
   target's compiled greedy decoding, and the fraction of prompts whose output equals greedy's (bf16
   verify and step logits differ slightly, so a near-tie can flip the continuation).
+context: acceptance (k = 4, rebuild) at 16 fixed text points after 128 / 1024 / 4096 / 8192 tokens of
+  history, synced draft vs draft on its own state.
   --models takes any converted checkpoint under weights/ (e.g. siso-1.5b).
 """
 
@@ -23,7 +26,8 @@ import mlx.core as mx
 import numpy as np
 
 from eval.bench import bench_decode, weight_bytes
-from eval.common import MODELS, kl_dnll_per_position, train_windows, windows, write_csv, write_json
+from eval.common import (BOS, INK, INK2, MODELS, SURFACE, kl_dnll_per_position, plt, save, style, train_windows,
+                         wikitext_ids, windows, write_csv, write_json)
 from mamba3 import model as M
 from mamba3.quant import build, build_name, quantize_params
 from mamba3.speculative import ROLLBACKS, SpecDecoder
@@ -95,11 +99,16 @@ def _ms_per_token(results) -> float:
     return 1e3 * sum(r.seconds for r in results) / sum(len(r.tokens) for r in results)
 
 
-def spec_row(dec: SpecDecoder, prompts, k: int, base: list) -> dict:
-    res = [dec.generate(pr, N_NEW, k) for pr in prompts]
+def run(dec: SpecDecoder, prompts, n_new: int, k: int) -> tuple[list, dict]:
+    res = [dec.generate(pr, n_new, k) for pr in prompts]
     acc = [a for r in res for a in r.accepted]
-    return {"acceptance": sum(acc) / (k * len(acc)), "tokens_per_round": 1 + sum(acc) / len(acc),
-            "ms_per_token": _ms_per_token(res), "speedup": _ms_per_token(base) / _ms_per_token(res),
+    return res, {"acceptance": sum(acc) / (k * len(acc)), "tokens_per_round": 1 + sum(acc) / len(acc),
+                 "ms_per_token": _ms_per_token(res)}
+
+
+def spec_row(dec: SpecDecoder, prompts, k: int, base: list) -> dict:
+    res, row = run(dec, prompts, N_NEW, k)
+    return {**row, "speedup": _ms_per_token(base) / row["ms_per_token"],
             "greedy_match": float(np.mean([np.array_equal(r.tokens, b.tokens) for r, b in zip(res, base)]))}
 
 
@@ -130,14 +139,68 @@ def main_spec(args):
     write_csv(args.out / "spec_decode.csv", rows)
 
 
+CONTEXTS, K_CONTEXT, N_CONTEXT, N_ANCHORS = (128, 1024, 4096, 8192), 4, 64, 16
+
+
+def context_prompts(L: int) -> np.ndarray:
+    """(N_ANCHORS, L): BOS + the L - 1 tokens before each of N_ANCHORS fixed points of WikiText-103
+    test, so every length is followed by the same text and differs only in how much history it has."""
+    ids = wikitext_ids()
+    ends = np.linspace(max(CONTEXTS), len(ids) - N_CONTEXT, N_ANCHORS).astype(int)
+    return np.array([[BOS, *ids[e - L + 1:e]] for e in ends], np.int32)
+
+
+def main_context(args):
+    """Acceptance after prompts of growing length. A draft on its own state carries its quantization
+    error through the whole prompt; a synced draft starts every round from the target's state."""
+    rows = []
+    for model in args.models:
+        cfg, p = M.load_model(f"weights/{model}-mlx", prec=PREC)
+        for name, q in spec_drafts(cfg, p, model):
+            for sync in (True, False):
+                dec = SpecDecoder(cfg, p, q, PREC, "rebuild", sync)
+                dec.warmup(windows(129, 1)[0], K_CONTEXT)
+                for L in CONTEXTS:
+                    _, r = run(dec, context_prompts(L), N_CONTEXT, K_CONTEXT)
+                    rows.append({"model": model, "draft": name, "sync": sync, "context": L, **r})
+                    print(f"[{model}] {name:42s} sync={sync!s:5s} L={L:5d}: accept {r['acceptance']:.3f}, "
+                          f"{r['tokens_per_round']:.2f} tok/round, {r['ms_per_token']:.2f} ms/token", flush=True)
+                mx.clear_cache()
+    meta = {"precision": PREC.name, "prompts": f"{N_ANCHORS} fixed WikiText-103 test points after `context` tokens",
+            "generated": N_CONTEXT, "k": K_CONTEXT, "rollback": "rebuild"}
+    write_json(args.out / "spec_context.json", {"meta": meta, "rows": rows})
+    write_csv(args.out / "spec_context.csv", rows)
+    plot_context(rows, args.out / "spec_context.png")
+
+
+def plot_context(rows, path: Path) -> None:
+    models = list(dict.fromkeys(r["model"] for r in rows))
+    drafts = list(dict.fromkeys(r["draft"] for r in rows))
+    palette = ("#2a78d6", "#e07a2b", "#3a9e5c", "#c2413a")
+    fig, axes = plt().subplots(1, len(models), figsize=(6 * len(models), 4), facecolor=SURFACE, squeeze=False)
+    for ax, model in zip(axes[0], models):
+        style(ax)
+        for draft, c in zip(drafts, palette):
+            for sync in (True, False):
+                pts = [r for r in rows if r["model"] == model and r["draft"] == draft and r["sync"] == sync]
+                ax.plot([r["context"] for r in pts], [r["acceptance"] for r in pts], color=c, lw=2, marker="o", ms=4,
+                        ls="-" if sync else "--", label=f"{draft}{'' if sync else ' (own state)'}")
+        ax.set_xscale("log", base=2)
+        ax.set_title(f"{model}: draft acceptance vs prompt length (k = {K_CONTEXT})", color=INK, fontsize=11, loc="left")
+        ax.set_xlabel("prompt length (tokens)", color=INK2)
+        ax.set_ylabel("accepted / drafted", color=INK2)
+    axes[0, -1].legend(frameon=False, fontsize=7, labelcolor=INK2, loc="upper left", bbox_to_anchor=(1.01, 1.0))
+    save(fig, path)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("study", choices=["heads", "spec"])
+    ap.add_argument("study", choices=["heads", "spec", "context"])
     ap.add_argument("--models", nargs="+", default=list(MODELS))
     ap.add_argument("--out", type=Path, default=Path("results"))
     args = ap.parse_args()
     mx.set_cache_limit(2 * 2**30)
-    {"heads": main_heads, "spec": main_spec}[args.study](args)
+    {"heads": main_heads, "spec": main_spec, "context": main_context}[args.study](args)
 
 
 if __name__ == "__main__":

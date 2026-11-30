@@ -73,6 +73,7 @@ the results of the command it points to.
 | `eval.rank prune` ← contrib | `rank_prune.{json,csv,png}` |
 | `eval.spec_decode heads` | `draft_heads.{json,csv}` |
 | `eval.spec_decode spec` | `spec_decode.{json,csv}` |
+| `eval.spec_decode context` | `spec_context.{json,csv,png}` |
 
 Model code: `mamba3/model.py` (MLX), `mamba3/reference_torch.py`, `mamba3/quant.py` (quantizers,
 GPTQ, Hadamard, real-kernel export), `mamba3/speculative.py` (greedy self-speculative decoding),
