@@ -227,16 +227,16 @@ def fix_greedy(sp):
 def content(n: dict) -> dict:
     S = n["size"]
     results = [
-        f"**Lossy, kernels + W4:** {n['w4x']:.1f}× faster decoding than our bf16 at {S} in {n['w4gb']:.1f} GB instead of "
-        f"{n['bfgb']:.1f} GB, for +{n['dppl']:.2f} perplexity; zero-shot accuracy (6 tasks, 187M) {n['zs_bf']:.1f} → {n['zs_w4']:.1f}%.",
+        f"**Lossy, kernels + W4:** {n['w4x']:.1f}× faster decoding than our bf16 in {n['w4gb']:.1f} GB instead of "
+        f"{n['bfgb']:.1f} GB, for +{n['dppl']:.2f} perplexity ({n['ppl_bf']:.2f} → {n['ppl_w4']:.2f}).",
         f"**Lossless, kernels + spec. decoding:** {n['specx']:.1f}× with the full model's output, but it also holds the draft "
         f"({n['specgb']:.1f} GB).",
-        f"**Kernels:** decoding {n['k187']:.1f}× faster at 187M but only {n['kbig']:.1f}× at {S}, where reading {n['wgb']:.1f} GB of "
-        f"weights per token dominates; prefill {n['pre_k']:.1f}× faster with {n['mem_k']:.1f}× less peak memory.",
+        f"**Kernels:** decoding only {n['kbig']:.1f}× faster, as reading {n['wgb']:.1f} GB of weights per token dominates "
+        f"(vs. {n['k187']:.1f}× at 187M); their gain is prefill, {n['pre_k']:.1f}× faster with {n['mem_k']:.1f}× less peak memory.",
         f"**The methods compete:** W4 and spec. decoding both cut the bytes read per token, so W4 + spec. ({n['w4specx']:.1f}×) is "
         f"slower than W4 alone. Against the mlx-lm port, our kernels decode {n['pr_dec']:.1f}× and prefill {n['pr_pre']:.0f}× faster.",
     ]
-    caption = (f"M4 Pro, batch 1, 4096-token prompts + 128 new tokens. MIMO shown; SISO: W4 {n['siso_w4x']:.1f}×, "
+    caption = (f"MIMO-{S}, M4 Pro, batch 1, 4096-token prompts + 128 new tokens. SISO-{S}: W4 {n['siso_w4x']:.1f}×, "
                f"spec. {n['siso_specx']:.1f}×. State: {n['state_mb']:.0f} MB at any context length.")
     analysis = [
         f"**Recurrent state:** rounding error compounds through the recurrence: an 8-bit RTN state drifts to KL ≈ 1 by "
@@ -246,7 +246,8 @@ def content(n: dict) -> dict:
         f"accumulated angle state needs 16 bits (8 bits: +{n['angstate8']:.2f}).",
         f"**Weight quantization:** GPTQ + Hadamard cuts W4's KL {n['kl_rtn'] / n['kl_gh']:.1f}× vs. RTN, and unlike the state, W4's "
         f"error does not grow with position (KL {n['kl_first']:.3f} → {n['kl_last']:.3f} over 4096 tokens). W8 costs "
-        f"+{n['w8dppl']:.2f} perplexity; W3 is no faster than W4 and loses {n['zs_bf'] - n['zs_w3']:.1f} points of zero-shot accuracy. "
+        f"+{n['w8dppl']:.2f} perplexity. Zero-shot accuracy (6 tasks, 187M): bf16 {n['zs_bf']:.1f}%, W4 {n['zs_w4']:.1f}%, "
+        f"W3 {n['zs_w3']:.1f}%, and W3 is no faster than W4. "
         f"8-bit activations are nearly free (KL {n['kl_gh']:.3f} → {n['kl_a8']:.3f}); 4-bit ones break the model (KL ≥ 1).",
         f"**Spec. decoding settings** (figure: earlier run, 128-token prompts, RTN drafts): the W4 draft wins despite lower "
         f"acceptance (its steps are 30% cheaper than W8's); rebuilding the state from saved inputs is the best rollback; "

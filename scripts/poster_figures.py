@@ -2,8 +2,8 @@
 
     python scripts/poster_figures.py [--variant mimo] [--out results/poster]
 
-results_speed.png    decode speedup of each method and combination, 187M and 1.5B (results/stack.json,
-                     results/1.5b/stack.json; a size whose file is missing is left out)
+results_speed.png    decode speedup of each method and combination at 1.5B (results/1.5b/stack.json; 187M
+                     from results/stack.json if the 1.5B file is missing)
 results_memory.png   memory footprint at the largest size available: weights / working memory (incl. the recurrent state)
 analysis_state.png   KL(unquantized || quantized) vs position with the SSM state rewritten at 8 bits every token: RTN / stochastic / error feedback
 analysis_spec.png    speculative decoding settings at 1.5B (results/1.5b/v2/spec_decode.csv): rollback x draft, k = 8, synced
@@ -98,7 +98,7 @@ def group_labels(ax, ys):
 
 
 def fig_speed(stacks: dict, out: Path, variant: str):
-    sizes = [s for s in ("187m", "1.5b") if stacks.get(s)]
+    sizes = ["1.5b"] if stacks.get("1.5b") else ["187m"]          # the poster reports the largest size
     colors = {"187m": BLUE, "1.5b": RED}
     names = {"187m": "187M", "1.5b": "1.5B"}
     rows = [r for r in ROWS if r is not None]
@@ -126,10 +126,11 @@ def fig_speed(stacks: dict, out: Path, variant: str):
     group_labels(ax, ys)
     ax.set_xlim(0, xmax * 1.3)
     ax.set_xlabel(f"Decode speedup vs. our bf16 ({variant.upper()}, batch 1)", fontsize=16)
-    ax.set_title("Decode speed")
+    ax.set_title(f"Decode speed, {variant.upper()}-{names[sizes[0]]}")
     frame(ax)
-    ax.legend(handles=[Patch(color=colors[s], label=names[s]) for s in sizes], loc="lower right", bbox_to_anchor=(1.0, 1.0),
-              fontsize=14, handlelength=1.0, ncol=len(sizes), borderaxespad=0.2, columnspacing=1.0)
+    if len(sizes) > 1:
+        ax.legend(handles=[Patch(color=colors[s], label=names[s]) for s in sizes], loc="lower right", bbox_to_anchor=(1.0, 1.0),
+                  fontsize=14, handlelength=1.0, ncol=len(sizes), borderaxespad=0.2, columnspacing=1.0)
     fig.tight_layout()
     fig.savefig(out / "results_speed.png", dpi=DPI)
     plt.close(fig)
