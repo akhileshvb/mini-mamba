@@ -9,6 +9,7 @@ Activations and states:
   weights [--long] angles / dd_dt in_proj rows at 8 / 4 / 3 bits, and per-channel W4A8, to 4096 (8192) tokens
   state           ssm (8 / 4 bit, per-head scale) and wrapped angle (16 / 8 bit) state on every decode write
   state_rounding  ssm writes at 8 / 4 bits: RTN vs stochastic rounding vs error feedback (fp32 residual)
+                  [--models mimo-1.5b --state-bits 8 --out results/1.5b]
 Weights (g64 = mx.quantize affine groups of 64; calibration: 64 x 2048 WikiText-103 train tokens;
 evaluation: 4 x 4096 test windows):
   granularity     W4 per-channel vs g64, A8 at Linear inputs vs at in_proj slices
@@ -232,11 +233,11 @@ def _state_row(model, name, kl, d, summary, curves, dnll_spans=False, **extra):
 
 def main_state(args):
     summary, curves = [], []
-    for model in MODELS:
+    for model in args.models:
         cfg, p = M.load_model(f"weights/{model}-mlx")
         ev = windows(4097, 4, skip=2)
         fh0 = decode_hidden(cfg, p, ev)
-        for field, bits in (("ssm", 8), ("ssm", 4), ("angle", 16), ("angle", 8)):
+        for field, bits in [(f, b) for f, b in (("ssm", 8), ("ssm", 4), ("angle", 16), ("angle", 8)) if f in args.state_fields]:
             fn = ssm_fq(bits) if field == "ssm" else angle_fq(bits)
             fh = decode_hidden(cfg, p, ev, M.QuantConfig(rules=[(f"backbone.layers.*.mixer.state.{field}", fn)]))
             kl, d = kl_dnll_per_position(p, fh0, fh, ev)
@@ -252,11 +253,11 @@ def main_state(args):
 
 def main_state_rounding(args):
     summary, curves = [], []
-    for model in MODELS:
+    for model in args.models:
         cfg, p = M.load_model(f"weights/{model}-mlx")
         ev = windows(4097, 4, skip=2)
         fh0 = decode_hidden(cfg, p, ev, compiled=False)
-        for bits in (8, 4):
+        for bits in args.state_bits:
             for mode in ("rtn", "stochastic", "error feedback"):
                 carry = []
                 if mode == "error feedback":
@@ -723,6 +724,8 @@ def main():
     ap.add_argument("--models", nargs="+", default=list(MODELS), help="deploy_save: checkpoints under weights/")
     ap.add_argument("--bits", nargs="+", type=int, default=[4], help="deploy_save: block bit widths (of PIPELINE)")
     ap.add_argument("--lean", action="store_true", help="deploy_save: fp32 Hessians, no fake-quant copy (1.5B)")
+    ap.add_argument("--state-bits", nargs="+", type=int, default=[8, 4], help="state_rounding: bit widths")
+    ap.add_argument("--state-fields", nargs="+", default=["ssm", "angle"], choices=["ssm", "angle"], help="state: which state")
     args = ap.parse_args()
     mx.set_cache_limit(2 * 2**30)
     STUDIES[args.study](args)

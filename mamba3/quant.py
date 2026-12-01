@@ -183,7 +183,26 @@ def error_summary(stats_by_layer: dict) -> dict:
 
 
 def calib_absmax(cfg, p, calib, slices, prec=QUANT_PREC) -> dict:
-    """{(layer, slice): absmax of that in_proj slice over the calibration windows}."""
+    """{(layer, slice): absmax of that in_proj slice over the calibration windows}. Identity hooks keep only a
+    running max, one window at a time (recording whole activations does not fit at 1.5B)."""
+    amax = {}
+
+    def hook(key):
+        def fn(x):
+            m = mx.max(mx.abs(x))
+            amax[key] = m if key not in amax else mx.maximum(amax[key], m)
+            return x
+        return fn
+    quant = M.QuantConfig(rules=[(f"backbone.layers.{i}.mixer.in_proj.{s}", hook((i, s)))
+                                 for i in range(cfg.n_layer) for s in slices])
+    for w in range(calib.shape[0]):
+        M.forward_chunked(cfg, p, mx.array(calib[w:w + 1]), prec=prec, quant=quant, logits=False)
+        mx.eval(list(amax.values()))
+    return {k: float(v) for k, v in amax.items()}
+
+
+def calib_absmax_recorded(cfg, p, calib, slices, prec=QUANT_PREC) -> dict:
+    """The original implementation (records in_proj.out0), kept to check calib_absmax against."""
     rec = {}
     M.forward_chunked(cfg, p, mx.array(calib), prec=prec, record=rec, logits=False)
     bounds = np.cumsum([0] + cfg.split_sizes)
