@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 
 import matplotlib
@@ -173,23 +174,27 @@ def fig_memory(stacks: dict, out: Path, variant: str):
 
 
 def fig_state(out: Path, variant: str):
-    rows = [r for r in csv.DictReader(open("results/quant_state_rounding_curves.csv"))
-            if r["model"].startswith(variant) and r["config"].startswith("ssm 8b")]
+    src = Path("results/1.5b/quant_state_rounding_curves.csv")
+    size = "1.5B" if src.exists() else "187M"
+    src = src if src.exists() else Path("results/quant_state_rounding_curves.csv")
+    rows = [r for r in csv.DictReader(open(src)) if r["model"].startswith(variant) and r["config"].startswith("ssm 8b")]
     series = [("round-to-nearest", "rtn", RED), ("stochastic rounding", "stochastic", GOLD),
               ("error feedback", "error feedback", BLUE)]
     fig, ax = plt.subplots(figsize=(5.51, 3.9))
+    lo = 1.0
     for label, key, c in series:
         pts = [(float(r["position"]), float(r["kl"])) for r in rows if r["config"].endswith(key)]
         x, y = zip(*sorted(pts))
         ax.plot(x, y, color=c, lw=2.2)
+        lo = min(lo, min(y))
         ax.text(x[-1] + 80, y[-1], label, va="center", fontsize=15, color=INK)
     ax.set_yscale("log")
-    ax.set_ylim(2e-4, 4)
+    ax.set_ylim(10 ** (math.floor(math.log10(lo)) - 0.3), 4)
     ax.set_xlim(0, 4096 + 1500)
     ax.set_xticks([0, 1024, 2048, 3072, 4096])
     ax.set_xlabel("token position", fontsize=16)
     ax.set_ylabel("KL vs. unquantized (log)", fontsize=16)
-    ax.set_title(f"8-bit recurrent state, {variant.upper()}-187M")
+    ax.set_title(f"8-bit recurrent state, {variant.upper()}-{size}")
     frame(ax, "y")
     fig.tight_layout()
     fig.savefig(out / "analysis_state.png", dpi=DPI)

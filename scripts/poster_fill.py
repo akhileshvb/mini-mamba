@@ -50,12 +50,14 @@ def numbers(variant: str = "mimo") -> dict:
     rank = json.loads(Path("results/rank_prune.json").read_text())
     half = next(r for r in rank["rows"] if r["kind"].startswith("per-layer") and abs(r["fraction_removed"] - 0.5) < 1e-6) \
         if isinstance(rank, dict) and "rows" in rank else None
-    off = json.loads(Path("results/angle_offset.json").read_text())["variants"]
-    ang = json.loads(Path("results/angle_quant.json").read_text())["results"]
+    big_ang = all(Path(f"results/1.5b/{x}.json").exists() for x in ("angle_offset", "angle_quant", "quant_state"))
+    adir = Path("results/1.5b" if big_ang else "results")
+    off = json.loads((adir / "angle_offset.json").read_text())["variants"]
+    ang = json.loads((adir / "angle_quant.json").read_text())["results"]
     n = {
         "size": size,
         "w4x": spd(big, W4), "w4ms": big[W4]["ms_per_token"], "w4gb": gb(big, W4), "bfgb": gb(big, "bf16"),
-        "kgb": gb(big, K), "dppl": big[W4]["ppl"] - big["bf16"]["ppl"], "ppl_bf": big["bf16"]["ppl"], "ppl_w4": big[W4]["ppl"],
+        "kgb": gb(big, K), "dppl": round(big[W4]["ppl"], 2) - round(big["bf16"]["ppl"], 2), "ppl_bf": big["bf16"]["ppl"], "ppl_w4": big[W4]["ppl"],
         "specx": spd(big, SPEC), "specgb": gb(big, SPEC), "w4specx": spd(big, W4SPEC),
         "k187": spd(s187, K), "kbig": spd(big, K),
         "wgb": big["bf16"]["weights_mb"] / 1e3,
@@ -67,8 +69,11 @@ def numbers(variant: str = "mimo") -> dict:
         "off_joint": off["consistent offset c=1 rad (angle + k + ssm)"]["mean_dnll"],
         "off_alone": off["angle-only offset c=1 rad"]["max_abs_dnll"],
         "ang8": ang["angles/8b/rtn"]["mean_dnll"],
-        "angstate8": next(r["mean_dnll"] for r in json.loads(Path("results/quant_state.json").read_text())["rows"]
+        "angstate8": next(r["mean_dnll"] for r in json.loads((adir / "quant_state.json").read_text())["rows"]
                           if r["model"].startswith(variant) and r["config"].startswith("angle state 8b")),
+        "angstate16": next(r["mean_dnll"] for r in json.loads((adir / "quant_state.json").read_text())["rows"]
+                           if r["model"].startswith(variant) and r["config"].startswith("angle state 16b")),
+        "ang_size": "" if big_ang else " (SISO-187M)",
         "rank_kl": half["mean_kl"] if half else 2.17,
         "pre_k": big["bf16"]["prefill_ms"] / big[K]["prefill_ms"], "mem_k": gb(big, "bf16") / gb(big, K),
     }
@@ -98,6 +103,22 @@ def numbers(variant: str = "mimo") -> dict:
     n["st8_rtn"], n["st8_ef"], n["st4_ef"] = (sr["ssm 8b per-head, rtn"], sr["ssm 8b per-head, error feedback"],
                                               sr["ssm 4b per-head, error feedback"])
     assert n["st4_ef"] < n["st8_rtn"], "the conclusion says 4-bit error feedback beats 8-bit round-to-nearest"
+    big_sr = Path("results/1.5b/quant_state_rounding.json")
+    n["st_size"] = "1.5B" if big_sr.exists() else "187M"
+    rows = {r["config"]: r for r in json.loads((big_sr if big_sr.exists() else Path("results/quant_state_rounding.json")).read_text())["rows"]
+            if r["model"].startswith(variant)}
+    n["st_rtn_end"] = rows["ssm 8b per-head, rtn"]["mean_kl_2048_4096"]
+    import csv
+    sp = [r for r in csv.DictReader(open("results/1.5b/v2/spec_decode.csv"))
+          if r["model"].startswith(variant) and r["sync"] == "True" and r["k"] == "8"]
+    pick = lambda d, rb: next(r for r in sp if r["draft"].startswith(d) and r["rollback"] == rb)
+    n["sp_w4"], n["sp_w8"] = float(pick("W4", "rebuild")["speedup"]), float(pick("W8", "rebuild")["speedup"])
+    n["sp_rec"], n["sp_states"] = float(pick("W4", "recompute")["speedup"]), float(pick("W4", "states")["speedup"])
+    n["acc_w4"], n["acc_w8"] = float(pick("W4", "rebuild")["acceptance"]), float(pick("W8", "rebuild")["acceptance"])
+    n["draft_faster"] = 1 - float(pick("W4", "rebuild")["draft_ms"]) / float(pick("W8", "rebuild")["draft_ms"])
+    n["rank_ms0"] = next(r["decode_ms"] for r in rank["rows"] if r["kind"].startswith("per-layer") and r["fraction_removed"] == 0)
+    n["rank_ms50"] = half["decode_ms"]
+    n["st_ef_end"] = rows["ssm 8b per-head, error feedback"]["mean_kl_2048_4096"]
     assert n["w4specx"] < n["w4x"], "the 'methods compete' sentence assumes W4 + spec is slower than W4 alone"
     return n
 
@@ -239,28 +260,31 @@ def content(n: dict) -> dict:
     caption = (f"MIMO-{S}, M4 Pro, batch 1, 4096-token prompts + 128 new tokens. SISO-{S}: W4 {n['siso_w4x']:.1f}×, "
                f"spec. {n['siso_specx']:.1f}×. State: {n['state_mb']:.0f} MB at any context length.")
     analysis = [
-        f"**Recurrent state:** rounding error compounds through the recurrence: an 8-bit RTN state drifts to KL ≈ 1 by "
-        f"token 4096, while error feedback (carry each step's rounding error into the next) holds KL ≈ 10⁻³.",
-        f"**Rotation angles:** only relative phase matters (shifting angle and state together: ΔNLL {sci(n['off_joint'])}; "
-        f"the angle alone: up to {n['off_alone']:.1f}). Per-token angles at 8 bits cost ΔNLL {sci(n['ang8'])}, but the "
-        f"accumulated angle state needs 16 bits (8 bits: +{n['angstate8']:.2f}).",
-        f"**Weight quantization:** GPTQ + Hadamard cuts W4's KL {n['kl_rtn'] / n['kl_gh']:.1f}× vs. RTN, and unlike the state, W4's "
-        f"error does not grow with position (KL {n['kl_first']:.3f} → {n['kl_last']:.3f} over 4096 tokens). W8 costs "
-        f"+{n['w8dppl']:.2f} perplexity. Zero-shot accuracy (6 tasks, 187M): bf16 {n['zs_bf']:.1f}%, W4 {n['zs_w4']:.1f}%, "
-        f"W3 {n['zs_w3']:.1f}%, and W3 is no faster than W4. "
-        f"8-bit activations are nearly free (KL {n['kl_gh']:.3f} → {n['kl_a8']:.3f}); 4-bit ones break the model (KL ≥ 1).",
-        f"**Spec. decoding settings** (figure: earlier run, 128-token prompts, RTN drafts): the W4 draft wins despite lower "
-        f"acceptance (its steps are 30% cheaper than W8's); rebuilding the state from saved inputs is the best rollback; "
-        f"k = 8 and a synced draft are best.",
-        f"**MIMO rank pruning:** removing half the rank components costs KL {n['rank_kl']:.1f} and does not speed up decoding.",
+        f"**Recurrent state (left):** rounding the state to the nearest 8-bit value every token makes errors pile up, so the "
+        f"model drifts further from the original the longer it runs (KL {n['st_rtn_end']:.2f} in tokens 2048–4096). Carrying "
+        f"each step's rounding error into the next step (error feedback) stops the drift: KL {n['st_ef_end']:.4f}, "
+        f"{round(n['st_rtn_end'] / n['st_ef_end'], -2):.0f}× less.",
+        f"**Rotation angles{n['ang_size']}:** only the differences between angles matter, not their absolute values. Each "
+        f"token's angle can be stored in 8 bits at no cost, but the running total of angles needs 16 bits.",
+        f"**Weight quantization:** W4 costs +{n['dppl']:.2f} perplexity ({n['ppl_bf']:.2f} → {n['ppl_w4']:.2f}) and W8 only "
+        f"+{n['w8dppl']:.2f}. At 187M, GPTQ with Hadamard rotations gives W4 {n['kl_rtn'] / n['kl_gh']:.1f}× less error than "
+        f"plain rounding, and unlike the state, its error does not grow over long inputs; W3 is no faster than W4 but loses "
+        f"more accuracy (zero-shot: bf16 {n['zs_bf']:.1f}%, W4 {n['zs_w4']:.1f}%, W3 {n['zs_w3']:.1f}%); activations can go to "
+        f"8 bits, but 4 bits break the model.",
+        f"**Spec. decoding settings (right, 128-token prompts):** the W4 draft beats the W8 draft ({n['sp_w4']:.2f}× vs. "
+        f"{n['sp_w8']:.2f}×): it guesses right less often ({n['acc_w4']:.0%} vs. {n['acc_w8']:.0%}) but runs "
+        f"{n['draft_faster']:.0%} faster. After a wrong guess, rebuilding the state from saved inputs is the fastest way "
+        f"back ({n['sp_w4']:.2f}×, vs. {n['sp_rec']:.2f}× recomputing and {n['sp_states']:.2f}× saving every state).",
+        f"**MIMO rank pruning (187M):** cutting half of each layer's MIMO rank hurts quality badly (KL {n['rank_kl']:.1f}) and "
+        f"does not make decoding faster ({n['rank_ms0']:.2f} → {n['rank_ms50']:.2f} ms).",
     ]
     conclusions = [
         f"We ported Mamba-3 to Apple silicon with fused Metal kernels and combined weight quantization and self-speculative "
         f"decoding: {n['w4x']:.1f}× faster decoding at {S} for +{n['dppl']:.2f} perplexity, or {n['specx']:.1f}× with the full model's output.",
         "Not obvious beforehand: quantization and speculative decoding do not stack, because both spend the same budget "
         "(bytes read per token), and which method wins depends on model size (kernels at 187M, W4 at 1.5B).",
-        f"For the recurrent state, how you round matters more than how many bits: a 4-bit state with error feedback "
-        f"(KL {n['st4_ef']:.2f}) beats an 8-bit one rounded to nearest (KL {n['st8_rtn']:.2f}).",
+        f"For the recurrent state, how you round matters more than how many bits: at 187M, a 4-bit state with error "
+        f"feedback (KL {n['st4_ef']:.2f}) beats an 8-bit one rounded to nearest (KL {n['st8_rtn']:.2f}).",
     ]
     return {"results": results, "caption": caption, "analysis": analysis, "conclusions": conclusions}
 
