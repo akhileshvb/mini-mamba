@@ -224,10 +224,14 @@ def load_model(weights_dir: str | Path = "weights/siso-187m-mlx", prec: Precisio
     """
     weights_dir = Path(weights_dir)
     cfg = Config.from_json(weights_dir / "config.json")
-    params = {k: v.astype(F32) for k, v in mx.load(str(weights_dir / "model.safetensors")).items()}
+    params = {}
+    for k, v in mx.load(str(weights_dir / "model.safetensors")).items():
+        v = v.astype(F32)
+        if v.ndim == 2:              # as cast_params; one tensor at a time, so no all-fp32 copy at load
+            v = v.astype(prec.dtype)
+        mx.eval(v)
+        params[k] = v
     params["lm_head.weight"] = params["backbone.embedding.weight"]  # tied
-    params = cast_params(params, prec)
-    mx.eval(params)
     return cfg, params
 
 

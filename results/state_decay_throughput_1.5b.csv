@@ -1,0 +1,21 @@
+model,batch,config,ms_per_step,tokens_per_s
+siso-1.5b,1,"fp32 state, fused kernel",14.19,70.47216349541931
+siso-1.5b,1,"fp32 state, split kernel",13.84,72.25433526011561
+siso-1.5b,1,int8,13.88,72.04610951008645
+siso-1.5b,1,int8 + int4 fastest 40%,13.82,72.3589001447178
+siso-1.5b,16,"fp32 state, fused kernel",35.95,445.0625869262865
+siso-1.5b,16,"fp32 state, split kernel",35.94,445.1864218141347
+siso-1.5b,16,int8,33.34,479.90401919616073
+siso-1.5b,16,int8 + int4 fastest 40%,33.39,479.1853848457622
+siso-1.5b,32,"fp32 state, fused kernel",47.13,678.9730532569488
+siso-1.5b,32,"fp32 state, split kernel",47.71,670.718926849717
+siso-1.5b,32,int8,41.54,770.341839191141
+siso-1.5b,32,int8 + int4 fastest 40%,43.3,739.0300230946883
+mimo-1.5b,1,"fp32 state, fused kernel",14.05,71.17437722419929
+mimo-1.5b,1,"fp32 state, split kernel",13.96,71.63323782234957
+mimo-1.5b,1,int8,14.02,71.32667617689016
+mimo-1.5b,1,int8 + int4 fastest 40%,13.86,72.15007215007215
+mimo-1.5b,16,"fp32 state, fused kernel",38.09,420.05775794171694
+mimo-1.5b,16,"fp32 state, split kernel",36.83,434.4284550638067
+mimo-1.5b,16,int8,35.72,447.9283314669653
+mimo-1.5b,16,int8 + int4 fastest 40%,35.67,448.55620970002803

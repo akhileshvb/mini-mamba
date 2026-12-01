@@ -189,6 +189,182 @@ _DECODE_SRC = """
 _decode_kernel = None
 TGY = 8   # state rows per threadgroup (P % TGY == 0); they share one head's normalized, rotated q/k
 
+# Split decode (batch >= SPLIT_MIN_BATCH): the fused kernel's per-head prep (dt, angles, B/C norm,
+# bias, rotation) runs once per (batch, head, q/k vector) in a small prep kernel that writes q/k to
+# device memory, instead of once per TGY-row threadgroup (P / TGY = 8 times per head). Same
+# arithmetic in the same order, so the outputs are bit-identical to the fused kernel. At batch 128
+# (MIMO 187M) the repeated prep is about half of the fused kernel's time.
+_DECODE_PREP_SRC = """
+    const uint lane = thread_index_in_simdgroup;
+    const uint task = thread_position_in_grid.y;     // 0..2R-1: k_0..k_{R-1}, q_0..q_{R-1}
+    const uint bh = thread_position_in_grid.z;
+    const uint b = bh / H;
+    const uint h = bh % H;
+    constexpr int NPT = N / 32;
+    constexpr int HALF = N / 2;
+    const device auto* row = zxbc + b * DIN;
+    const float dt = k_softplus(float(row[OFF_DT + h]) + float(dt_bias[h]));
+
+    int col[NPT];
+    for (int j = 0; j < NPT; ++j) col[j] = PAIRWISE ? int(lane) * NPT + j : int(lane) + 32 * j;
+    float cs[NPT], sn[NPT];
+    for (int j = 0; j < NPT; ++j) {
+        int i = PAIRWISE ? col[j] / 2 : col[j];
+        bool rot = PAIRWISE ? (i < S) : (col[j] < HALF && i < S);
+        float ang = 0.0f;
+        if (rot) {
+            float inc = (K_PI * metal::precise::tanh(float(row[OFF_ANG + i]))) * dt;
+            ang = float(angle_in[(b * H + h) * S + i]) + inc;
+        }
+        cs[j] = rot ? metal::precise::cos(ang) : 1.0f;
+        sn[j] = rot ? metal::precise::sin(ang) : 0.0f;
+    }
+
+    const bool isq = task >= uint(R);
+    const int r = int(task) % R;
+    const uint off = (isq ? OFF_C : OFF_B) + r * N;
+    float v[NPT];
+    float ss = 0.0f;
+    for (int j = 0; j < NPT; ++j) {
+        v[j] = float(row[off + col[j]]);
+        ss += v[j] * v[j];
+    }
+    ss = simd_sum(ss);
+    const float rs = metal::precise::rsqrt(ss / float(N) + consts[1]);
+    for (int j = 0; j < NPT; ++j) {
+        const float w = isq ? float(cn_w[col[j]]) : float(bn_w[col[j]]);
+        const float bias = isq ? float(c_bias[(h * R + r) * N + col[j]]) : float(b_bias[(h * R + r) * N + col[j]]);
+        v[j] = v[j] * rs * w + bias;
+    }
+    for (int j = 0; j < NPT; ++j) {
+        bool first = PAIRWISE ? (j % 2 == 0) : (j < NPT / 2);
+        if (!first) continue;
+        int jp = PAIRWISE ? j + 1 : j + NPT / 2;
+        float c = cs[j], s = sn[j], a0 = v[j], a1 = v[jp];
+        v[j] = a0 * c - a1 * s;
+        v[jp] = a0 * s + a1 * c;
+    }
+    for (int j = 0; j < NPT; ++j) {
+        kq_out[((b * 2 * R + task) * H + h) * N + col[j]] = v[j];
+        if (!isq)
+            k_out[((b * R + r) * H + h) * N + col[j]] = static_cast<KT>(v[j]);
+    }
+
+    if (task == 0) {
+        for (uint i = lane; i < uint(S); i += 32) {
+            float inc = (K_PI * metal::precise::tanh(float(row[OFF_ANG + i]))) * dt;
+            float ang = float(angle_in[(b * H + h) * S + i]) + inc;
+            if (WRAP) ang = ang - K_TWO_PI * metal::floor(ang / K_TWO_PI);
+            angle_out[(b * H + h) * S + i] = static_cast<ST>(ang);
+        }
+    }
+"""
+
+
+_DECODE_MAIN_SRC = """
+    // One simdgroup does RPS state rows of one (batch, head): q_r, k_r and the previous k_r are
+    // loaded into registers once and reused across the rows. Per row the arithmetic is the fused
+    // kernel's §5-§6 in the same order.
+    const uint lane = thread_index_in_simdgroup;
+    const uint pg = thread_position_in_grid.y;
+    const uint bh = thread_position_in_grid.z;
+    const uint b = bh / H;
+    const uint h = bh % H;
+    constexpr int NPT = N / 32;
+    const device auto* row = zxbc + b * DIN;
+
+    const float dt = k_softplus(float(row[OFF_DT + h]) + float(dt_bias[h]));
+    const float a_raw = float(row[OFF_A + h]);
+    const float ht = metal::max(a_raw, 0.0f) + 1.0f / (1.0f - metal::min(a_raw, 0.0f));
+    const float A = metal::min(-ht, -consts[0]);
+    const float trap = k_sigmoid(float(row[OFF_TRAP + h]));
+    const float alpha = metal::precise::exp(A * dt);
+    const float beta = (1.0f - trap) * dt * alpha;
+    const float gamma = trap * dt;
+
+    int col[NPT];
+    for (int j = 0; j < NPT; ++j) col[j] = PAIRWISE ? int(lane) * NPT + j : int(lane) + 32 * j;
+    // q_r, k_r and the previous k_r of this (batch, head), shared by the threadgroup's simdgroups (all
+    // the same head) in threadgroup memory: in registers (3 R NPT floats per lane) they cap occupancy
+    // at R = 4 (MIMO 187M, batch 128: 1.86 -> 1.25 ms per layer, bit-identical)
+    threadgroup float ksh[R * N], qsh[R * N], psh[R * N];
+    {
+        const uint tid = thread_index_in_threadgroup;
+        const uint nthr = threads_per_threadgroup.x * threads_per_threadgroup.y;
+        for (uint i = tid; i < uint(R * N); i += nthr) {
+            const uint r = i / N, n = i % N;
+            ksh[i] = kq_in[((b * 2 * R + r) * H + h) * N + n];
+            qsh[i] = kq_in[((b * 2 * R + R + r) * H + h) * N + n];
+            psh[i] = float(k_in[((b * R + r) * H + h) * N + n]);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float Dh = float(Dp[h]);
+
+    for (int pi = 0; pi < RPS; ++pi) {
+        const uint p = pg * RPS + pi;
+        const float xp = XSEP ? xin[(b * H + h) * P + p] : float(row[E + h * P + p]);
+        const float zp = float(row[h * P + p]);
+        const float vp = float(v_in[(b * H + h) * P + p]);
+        float xr[R], vr[R];
+        for (int r = 0; r < R; ++r) {
+            float m = float(mimo_x[(h * R + r) * P + p]);
+            xr[r] = xp * m;
+            vr[r] = vp * m;
+        }
+        const uint sbase = ((b * H + h) * P + p) * N;
+        float acc[R];
+        for (int r = 0; r < R; ++r) acc[r] = 0.0f;
+        for (int j = 0; j < NPT; ++j) {
+            float prev = 0.0f, cur = 0.0f;
+            for (int r = 0; r < R; ++r) {
+                prev += vr[r] * psh[r * N + col[j]];
+                cur += xr[r] * ksh[r * N + col[j]];
+            }
+            float s = alpha * float(ssm_in[sbase + col[j]]) + beta * prev + gamma * cur;
+            ssm_out[sbase + col[j]] = static_cast<ST>(s);
+            for (int r = 0; r < R; ++r) acc[r] += s * qsh[r * N + col[j]];
+        }
+        float y = 0.0f;
+        for (int r = 0; r < R; ++r) {
+            float yr = simd_sum(acc[r]) + Dh * xr[r];
+            float zr = zp * float(mimo_z[(h * R + r) * P + p]);
+            yr = yr * (zr * k_sigmoid(zr));
+            y += yr * float(mimo_o[(h * R + r) * P + p]);
+        }
+        if (lane == 0) {
+            y_out[b * (H * P) + h * P + p] = static_cast<YT>(y);
+            v_out[(b * H + h) * P + p] = static_cast<KT>(xp);
+        }
+    }
+"""
+
+
+def _split_main_src() -> str:
+    return _DECODE_MAIN_SRC
+
+
+_decode_split_kernels = None
+SPLIT_MIN_BATCH = 8
+TGY_SPLIT = 4   # simdgroups per threadgroup in the main kernel
+RPS = 8         # state rows per simdgroup (P % (RPS * TGY_SPLIT) == 0)
+
+
+def _get_decode_split_kernels():
+    global _decode_split_kernels
+    if _decode_split_kernels is None:
+        prep = mx.fast.metal_kernel(
+            name="mamba3_mixer_step_prep",
+            input_names=["zxbc", "angle_in", "bn_w", "cn_w", "b_bias", "c_bias", "dt_bias", "consts"],
+            output_names=["kq_out", "k_out", "angle_out"], header=_HEADER, source=_DECODE_PREP_SRC)
+        main = mx.fast.metal_kernel(
+            name="mamba3_mixer_step_main",
+            input_names=["zxbc", "xin", "kq_in", "ssm_in", "k_in", "v_in", "dt_bias", "Dp", "mimo_x", "mimo_z",
+                         "mimo_o", "consts"],
+            output_names=["y_out", "ssm_out", "v_out"], header=_HEADER, source=_split_main_src())
+        _decode_split_kernels = (prep, main)
+    return _decode_split_kernels
+
 
 def _get_decode_kernel():
     global _decode_kernel
@@ -252,6 +428,41 @@ def mixer_step_fused(cfg, p: dict, prefix: str, u: mx.array, st, prec, phase: st
         xin = (zxbc[:, off[1]:off[2]].reshape(Bsz, H, P).astype(mx.float32) @ xrot.T).reshape(Bsz, H * P)
     else:
         xin = _ones_cache.setdefault("dummy", mx.zeros((1,), mx.float32))
+    common = [("H", H), ("P", P), ("N", N), ("R", R), ("S", S), ("E", cfg.d_inner), ("DIN", sum(sizes)),
+              ("OFF_B", off[2]), ("OFF_C", off[3]), ("OFF_DT", off[4]), ("OFF_A", off[5]),
+              ("OFF_TRAP", off[6]), ("OFF_ANG", off[7]), ("PAIRWISE", cfg.rotate_pairwise), ("WRAP", prec.wrap_angles)]
+    lay = p.get(f"{prefix}.state_layout")     # mamba3/qstate.py: quantized ssm state
+    if lay is not None or Bsz >= SPLIT_MIN_BATCH:
+        prep, main = _get_decode_split_kernels()
+        f32 = lambda n: w(n).astype(mx.float32)  # noqa: E731
+        kq, k, angle = prep(
+            inputs=[zxbc, st.angle, f32("B_norm.weight"), f32("C_norm.weight"), f32("B_bias"), f32("C_bias"),
+                    f32("dt_bias"), _consts(cfg)],
+            template=[("ST", st_dtype), ("KT", kv_dtype), *common],
+            grid=(32, 2 * R, Bsz * H), threadgroup=(32, 2 * R, 1),
+            output_shapes=[(Bsz, 2 * R, H, N), (Bsz, R, H, N), (Bsz, H, S)],
+            output_dtypes=[mx.float32, kv_dtype, st_dtype])
+        if lay is not None:
+            from mamba3 import qstate
+            assert phase == "step", "quantized state: decode only (pack the prefill state with qstate.pack_cache)"
+            y, ssm, v = qstate.step_q(
+                {"zxbc": zxbc, "xin": xin, "kq": kq, "k_in": st.k, "v_in": st.v, "dt_bias": f32("dt_bias"), "D": f32("D"),
+                 "mimo_x": _mimo(p, prefix, "x", cfg), "mimo_z": _mimo(p, prefix, "z", cfg),
+                 "mimo_o": _mimo(p, prefix, "o", cfg), "consts": _consts(cfg)},
+                lay, [("YT", prec.dtype), ("KT", kv_dtype), *common, ("XSEP", xrot is not None)],
+                Bsz, H, P, N, st.ssm, prec, kv_dtype)
+            out = M._lin(y, w("out_proj.weight"), prec)
+            return out, M.LayerState(angle=angle, ssm=ssm, k=k, v=v)
+        y, ssm, v = main(
+            inputs=[zxbc, xin, kq, st.ssm, st.k, st.v, f32("dt_bias"), f32("D"), _mimo(p, prefix, "x", cfg),
+                    _mimo(p, prefix, "z", cfg), _mimo(p, prefix, "o", cfg), _consts(cfg)],
+            template=[("YT", prec.dtype), ("ST", st_dtype), ("KT", kv_dtype), *common, ("RPS", RPS),
+                      ("XSEP", xrot is not None)],
+            grid=(32, P // RPS, Bsz * H), threadgroup=(32, TGY_SPLIT, 1),
+            output_shapes=[(Bsz, H * P), (Bsz, H, P, N), (Bsz, H, P)],
+            output_dtypes=[prec.dtype, st_dtype, kv_dtype])
+        out = M._lin(y, w("out_proj.weight"), prec)
+        return out, M.LayerState(angle=angle, ssm=ssm, k=k, v=v)
     y, ssm, angle, k, v = _get_decode_kernel()(
         inputs=[zxbc, xin, st.angle, st.ssm, st.k, st.v, *(w(n).astype(mx.float32) for n in (
                     "B_norm.weight", "C_norm.weight", "B_bias", "C_bias", "dt_bias", "D")), _mimo(p, prefix, "x", cfg), _mimo(p, prefix, "z", cfg),

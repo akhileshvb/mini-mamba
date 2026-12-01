@@ -1,0 +1,70 @@
+{
+  "meta": {
+    "precision": "native_bf16_kernels + wrapped angles",
+    "eval": "2 x 4096 WikiText-103 test",
+    "baseline": "the same kernels with an fp32 state",
+    "quant": "mamba3/qstate.py, row scales"
+  },
+  "rows": [
+    {
+      "model": "mimo-1.5b",
+      "config": "int8",
+      "rounding": "stochastic",
+      "avg_bits": 8.0,
+      "kl": 0.002680166762351058,
+      "dnll": 0.002662040526047349,
+      "state_mb_per_seq": 12.976128,
+      "fp32_state_mb_per_seq": 50.331648
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "int8 + int4 fastest 40%",
+      "rounding": "stochastic",
+      "avg_bits": 6.401041666666667,
+      "kl": 0.004866869032411688,
+      "dnll": 0.001296869246289134,
+      "state_mb_per_seq": 10.461184,
+      "fp32_state_mb_per_seq": 50.331648
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "int8 + int4 random 40%",
+      "rounding": "stochastic",
+      "avg_bits": 6.401041666666667,
+      "kl": 0.08988770321144816,
+      "dnll": 0.0750616448931396,
+      "state_mb_per_seq": 10.461184,
+      "fp32_state_mb_per_seq": 50.331648
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "int8",
+      "rounding": "rtn",
+      "avg_bits": 8.0,
+      "kl": 0.010610480818540708,
+      "dnll": 0.01095255184918642,
+      "state_mb_per_seq": 12.976128,
+      "fp32_state_mb_per_seq": 50.331648
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "int8 + int4 fastest 40%",
+      "rounding": "rtn",
+      "avg_bits": 6.401041666666667,
+      "kl": 0.01283712781391212,
+      "dnll": 0.013357926509343088,
+      "state_mb_per_seq": 10.461184,
+      "fp32_state_mb_per_seq": 50.331648
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "int8 + int4 random 40%",
+      "rounding": "rtn",
+      "avg_bits": 6.401041666666667,
+      "kl": 0.1713442668387285,
+      "dnll": 0.12813408358488232,
+      "state_mb_per_seq": 10.461184,
+      "fp32_state_mb_per_seq": 50.331648
+    }
+  ]
+}

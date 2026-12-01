@@ -1,0 +1,148 @@
+{
+ "meta": {
+  "decode": "compiled, pipelined, native bf16 + kernels, 128-token random prompt (eval.state_decay throughput)",
+  "note": "parsed from the run logs; MIMO B=32 and both B=64 were stopped by a memory watchdog (24 GB laptop, other apps open)"
+ },
+ "rows": [
+  {
+   "model": "siso-1.5b",
+   "batch": 1,
+   "config": "fp32 state, fused kernel",
+   "ms_per_step": 14.19,
+   "tokens_per_s": 70.47216349541931
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 1,
+   "config": "fp32 state, split kernel",
+   "ms_per_step": 13.84,
+   "tokens_per_s": 72.25433526011561
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 1,
+   "config": "int8",
+   "ms_per_step": 13.88,
+   "tokens_per_s": 72.04610951008645
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 1,
+   "config": "int8 + int4 fastest 40%",
+   "ms_per_step": 13.82,
+   "tokens_per_s": 72.3589001447178
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 16,
+   "config": "fp32 state, fused kernel",
+   "ms_per_step": 35.95,
+   "tokens_per_s": 445.0625869262865
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 16,
+   "config": "fp32 state, split kernel",
+   "ms_per_step": 35.94,
+   "tokens_per_s": 445.1864218141347
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 16,
+   "config": "int8",
+   "ms_per_step": 33.34,
+   "tokens_per_s": 479.90401919616073
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 16,
+   "config": "int8 + int4 fastest 40%",
+   "ms_per_step": 33.39,
+   "tokens_per_s": 479.1853848457622
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 32,
+   "config": "fp32 state, fused kernel",
+   "ms_per_step": 47.13,
+   "tokens_per_s": 678.9730532569488
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 32,
+   "config": "fp32 state, split kernel",
+   "ms_per_step": 47.71,
+   "tokens_per_s": 670.718926849717
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 32,
+   "config": "int8",
+   "ms_per_step": 41.54,
+   "tokens_per_s": 770.341839191141
+  },
+  {
+   "model": "siso-1.5b",
+   "batch": 32,
+   "config": "int8 + int4 fastest 40%",
+   "ms_per_step": 43.3,
+   "tokens_per_s": 739.0300230946883
+  },
+  {
+   "model": "mimo-1.5b",
+   "batch": 1,
+   "config": "fp32 state, fused kernel",
+   "ms_per_step": 14.05,
+   "tokens_per_s": 71.17437722419929
+  },
+  {
+   "model": "mimo-1.5b",
+   "batch": 1,
+   "config": "fp32 state, split kernel",
+   "ms_per_step": 13.96,
+   "tokens_per_s": 71.63323782234957
+  },
+  {
+   "model": "mimo-1.5b",
+   "batch": 1,
+   "config": "int8",
+   "ms_per_step": 14.02,
+   "tokens_per_s": 71.32667617689016
+  },
+  {
+   "model": "mimo-1.5b",
+   "batch": 1,
+   "config": "int8 + int4 fastest 40%",
+   "ms_per_step": 13.86,
+   "tokens_per_s": 72.15007215007215
+  },
+  {
+   "model": "mimo-1.5b",
+   "batch": 16,
+   "config": "fp32 state, fused kernel",
+   "ms_per_step": 38.09,
+   "tokens_per_s": 420.05775794171694
+  },
+  {
+   "model": "mimo-1.5b",
+   "batch": 16,
+   "config": "fp32 state, split kernel",
+   "ms_per_step": 36.83,
+   "tokens_per_s": 434.4284550638067
+  },
+  {
+   "model": "mimo-1.5b",
+   "batch": 16,
+   "config": "int8",
+   "ms_per_step": 35.72,
+   "tokens_per_s": 447.9283314669653
+  },
+  {
+   "model": "mimo-1.5b",
+   "batch": 16,
+   "config": "int8 + int4 fastest 40%",
+   "ms_per_step": 35.67,
+   "tokens_per_s": 448.55620970002803
+  }
+ ]
+}

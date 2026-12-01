@@ -80,6 +80,14 @@ the results of the command it points to.
 | `eval.kernels baseline` | `kernels_baseline.{json,csv}` (vs mlx-lm PR #1021 if installed; `--no-pr` to skip) |
 | `eval.kernels breakdown` | `kernels_breakdown.{json,csv,png}` |
 | `eval.kernels deploy` ← deploy_table | `kernels_deploy.{json,csv}` |
+| `eval.state_decay sens --models mimo-187m --layers 0 1 2 3 4 --heads-per-layer 24` | `state_decay_sens.csv` (per-head 4-bit KL vs decay, layers 0–4; parsed from the stopped run's `state_decay_partial.log`) |
+| `eval.state_decay alloc` (`--rounding stochastic`, `--group row`, `--coefs`, `--int4-frac` variants) | `state_decay_alloc{,_sr}{,_row,_coef,_classes}.{json,csv}`, `state_decay_gain_<model>.npy` |
+| `eval.state_decay kernel --windows 4 --len 4096` | `state_decay_kernel.{json,csv}` (real quantized-state kernel, `mamba3/qstate.py`) |
+| `eval.state_decay kernel --models siso-1.5b --windows 2 --len 4096 --kernel-prec bf16 --suffix _1.5b_siso` (same for `mimo`) | `state_decay_kernel_1.5b_{siso,mimo}.{json,csv}` (one model per process: memory) |
+| `eval.state_decay throughput` | `state_decay_throughput.json` (187M) |
+| `eval.state_decay throughput --models siso-1.5b mimo-1.5b --batches 1 16 32 --suffix _1.5b` | `state_decay_throughput_1.5b.{json,csv}` (SISO B ≤ 32, MIMO B ≤ 16: larger batches did not fit next to other apps on a 24 GB laptop) |
+| `eval.state_decay stability --windows 2` (1.5B: `--models siso-1.5b mimo-1.5b --windows 1 --load-prec bf16 --suffix _1.5b`) | `state_decay_stability{,_1.5b}.{json,csv}` |
+| `scripts/poster_figures.py` ← the above | `poster/*.{png,pdf}` |
 | `eval.kernels baseline --models siso-1.5b mimo-1.5b --out results/1.5b` | `1.5b/kernels_baseline.{json,csv}` |
 | `eval.kernels breakdown --models siso-1.5b mimo-1.5b --out results/1.5b` | `1.5b/kernels_breakdown.{json,csv,png}` |
 | `eval.spec_decode spec --models siso-1.5b mimo-1.5b --prec native_bf16 --drafts rtn --out results/1.5b/native_bf16` | `1.5b/native_bf16/spec_decode.{json,csv}` (op-by-op path) |
