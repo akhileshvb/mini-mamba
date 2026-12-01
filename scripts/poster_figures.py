@@ -106,6 +106,7 @@ def fig_speed(stacks: dict, out: Path, variant: str):
     fig, ax = plt.subplots(figsize=(7.08, 4.0))
     h = 0.38 if len(sizes) == 2 else 0.6
     xmax = 0
+    vals = {}
     for j, s in enumerate(sizes):
         st = stacks[s]
         base = st["bf16"]["ms_per_token"]
@@ -115,12 +116,15 @@ def fig_speed(stacks: dict, out: Path, variant: str):
             v = base / st[cfg]["ms_per_token"]
             yy = y + (j - (len(sizes) - 1) / 2) * (h + 0.03)
             ax.barh(yy, v, height=h, color=colors[s], edgecolor=SURFACE, linewidth=1.5)
-            ax.annotate(f"{v:.1f}×", (v, yy), xytext=(5, 0), textcoords="offset points", va="center", fontsize=14.5, color=INK2)
+            vals.setdefault(y, []).append(v)
             xmax = max(xmax, v)
+    for y, vs in vals.items():                       # one label per row, sizes in legend order
+        ax.annotate(" / ".join(f"{v:.1f}×" for v in vs), (max(vs), y), xytext=(6, 0), textcoords="offset points",
+                    va="center", fontsize=13.5, color=INK2)
     ax.axvline(1, color="#7A7873", lw=1.2, ls=(0, (3, 3)), zorder=1)
     ax.set_yticks(ys, [r[0] for r in rows], fontsize=15)
     group_labels(ax, ys)
-    ax.set_xlim(0, xmax * 1.16)
+    ax.set_xlim(0, xmax * 1.3)
     ax.set_xlabel(f"Decode speedup vs. our bf16 ({variant.upper()}, batch 1)", fontsize=16)
     ax.set_title("Decode speed")
     frame(ax)
