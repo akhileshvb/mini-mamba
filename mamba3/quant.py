@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
@@ -268,8 +269,11 @@ def bias_correction(cfg, p, pq, ids, a_bits: int = 8) -> M.QuantConfig:
     return M.QuantConfig(rules=rules)
 
 
-def hessians(cfg, p, ids, modules=("mixer.in_proj",), prec=QUANT_PREC) -> dict:
-    """{(layer, module): Σ u uᵀ (float64)} of each Linear's inputs u, one window at a time."""
+def hessians(cfg, p, ids, modules=("mixer.in_proj",), prec=QUANT_PREC, f64: bool = True) -> dict:
+    """{(layer, module): Σ u uᵀ} of each Linear's inputs u, one window at a time: float64 numpy, or
+    (f64=False) fp32 MLX arrays summed on the GPU, half the memory (1.5B: ~4 GB instead of ~8)."""
+    if not f64:
+        return _hessians_f32(cfg, p, ids, modules, prec)
     H, acc = {}, {}
 
     def hook(key):
@@ -285,6 +289,23 @@ def hessians(cfg, p, ids, modules=("mixer.in_proj",), prec=QUANT_PREC) -> dict:
         for k, v in acc.items():
             H[k] = H.get(k, 0) + np.array(v, np.float64)
         acc.clear()
+    return H
+
+
+def _hessians_f32(cfg, p, ids, modules, prec) -> dict:
+    H = {}
+
+    def hook(key):
+        def fn(u):
+            u2 = u.reshape(-1, u.shape[-1]).astype(mx.float32)
+            H[key] = u2.T @ u2 if key not in H else H[key] + u2.T @ u2
+            return u
+        return fn
+    quant = M.QuantConfig(rules=[(f"backbone.layers.{i}.{m}.input", hook((i, m)))
+                                 for i in range(cfg.n_layer) for m in modules])
+    for w in range(ids.shape[0]):
+        forward_hidden(cfg, p, ids[w:w + 1], quant, prec=prec)
+        mx.eval(list(H.values()))
     return H
 
 
@@ -515,9 +536,16 @@ def pack_codes(codes: np.ndarray, bits: int) -> mx.array:
     """(rows, cols) ints in [0, 2^bits) -> (rows, cols * bits / 32) uint32, LSB-first bitstream
     (MLX's packing, checked against mx.quantize at 3 / 4 / 8 bits in tests/test_studies.py)."""
     rows, cols = codes.shape
-    bitstream = ((codes[..., None].astype(np.uint64) >> np.arange(bits, dtype=np.uint64)) & 1).reshape(rows, -1)
-    words = bitstream.reshape(rows, -1, 32) << np.arange(32, dtype=np.uint64)
-    return mx.array(words.sum(-1).astype(np.uint32))
+    out = []
+    for r0 in range(0, rows, PACK_ROWS):     # row blocks: the uint64 bitstream is 64 x bits bytes per code
+        c = codes[r0:r0 + PACK_ROWS]
+        bitstream = ((c[..., None].astype(np.uint64) >> np.arange(bits, dtype=np.uint64)) & 1).reshape(len(c), -1)
+        words = bitstream.reshape(len(c), -1, 32) << np.arange(32, dtype=np.uint64)
+        out.append(words.sum(-1).astype(np.uint32))
+    return mx.array(np.concatenate(out))
+
+
+PACK_ROWS = 4096
 
 
 def qweight(codes, scales, biases, bits) -> M.QWeight:
@@ -553,42 +581,108 @@ def gptq_codes(W: np.ndarray, H: np.ndarray | None, bits: int):
 
 
 def build(cfg, p, cal, block_bits: int, method: str, hadamard: bool, xrot: bool, vocab_bits: int | None = 8,
-          H_cache: dict | None = None):
+          H_cache: dict | None = None, fake: bool = True):
     """Deployable model: block Linears at block_bits (method "rtn" | "gptq", Hessians from the fp32
     model over `cal`), optional online residual / per-head x Hadamard, tied vocab at vocab_bits
     (None = bf16). Returns (fake: fp32 params with the dequantized weights dense,
-    real: QWeights with bf16 scales, everything else bf16)."""
+    real: QWeights with bf16 scales, everything else bf16).
+
+    fake=False (lean, for 1.5B on 24 GB): returns (None, real); Hessians are fp32 sums on the GPU
+    (each upcast to float64 for its GPTQ), and each fp32 block weight is dropped once quantized.
+    Pass p as a temporary (e.g. build(cfg, M.load_model(...)[1], ...)) so the unrotated copy is
+    freed after the rotation."""
     base = rotate_residual_online(cfg, p, residual_rotation(cfg.d_model)) if hadamard else dict(p)
     if xrot:
         base = x_rotate(cfg, base)
+    del p
     H = None
     if method == "gptq":
         key = (hadamard, xrot)
         H = H_cache.get(key) if H_cache is not None else None
         if H is None:
-            H = hessians(cfg, base, cal, MODULES, prec=M.FP32)
+            H = hessians(cfg, base, cal, MODULES, prec=M.FP32, f64=fake)
             if H_cache is not None:
                 H_cache[key] = H
-    fake, real = dict(base), {}
+    out_fake, real = (dict(base) if fake else None), {}
     for i in range(cfg.n_layer):
         for m in MODULES:
             k = wkey(i, m)
-            codes, S, B, deq = gptq_codes(np.array(base[k], np.float64), None if H is None else H[(i, m)], block_bits)
-            fake[k] = mx.array(deq)
+            Hk = None if H is None else np.asarray(H[(i, m)], np.float64)
+            codes, S, B, deq = gptq_codes(np.array(base[k], np.float64), Hk, block_bits)
             real[k] = qweight(codes, S, B, block_bits)
+            mx.eval(_arrays({k: real[k]}))
+            if fake:
+                out_fake[k] = mx.array(deq)
+            else:
+                del base[k]
+                if H is not None and H_cache is None:
+                    del H[(i, m)]
     E = base[EMB]
     if vocab_bits is None:
-        fake[EMB], real[EMB] = E, E.astype(BF16)
+        real[EMB] = E.astype(BF16)
+        if fake:
+            out_fake[EMB] = E
     else:
-        codes, S, B, deq = gptq_codes(np.array(E, np.float64), None, vocab_bits)
-        fake[EMB], real[EMB] = mx.array(deq), qweight(codes, S, B, vocab_bits)
-    fake["lm_head.weight"] = fake[EMB]
+        codes, S, B, deq = rtn_codes_rows(E, vocab_bits, dequantize=fake)
+        real[EMB] = qweight(codes, S, B, vocab_bits)
+        if fake:
+            out_fake[EMB] = mx.array(deq)
     for k, v in base.items():
         if k not in real and k != "lm_head.weight":
             real[k] = v if (v.ndim != 2 or k == M.RESIDUAL_ROT) else v.astype(BF16)
     real["lm_head.weight"] = real[EMB]
-    mx.eval(list(fake.values()), _arrays(real))
-    return fake, real
+    if fake:
+        out_fake["lm_head.weight"] = out_fake[EMB]
+        mx.eval(list(out_fake.values()))
+    mx.eval(_arrays(real))
+    return out_fake, real
+
+
+def rtn_codes_rows(W: mx.array, bits: int, rows: int = 8192, dequantize: bool = True):
+    """gptq_codes(W, None, bits) in blocks of rows (RTN is per row, so the result is the same):
+    the float64 working copies of a 1.5B vocab matrix (128256 x 2048) would need ~10 GB at once."""
+    parts = [gptq_codes(np.array(W[r0:r0 + rows], np.float64), None, bits) for r0 in range(0, W.shape[0], rows)]
+    codes = np.concatenate([c.astype(np.uint8) for c, _, _, _ in parts])
+    S, B = np.concatenate([s for _, s, _, _ in parts]), np.concatenate([b for _, _, b, _ in parts])
+    deq = np.concatenate([d for _, _, _, d in parts]) if dequantize else None
+    return codes, S, B, deq
+
+
+def save_deploy(real: dict, cfg_json: Path, dst: Path, meta: dict) -> None:
+    """Write a build() "real" model: model.safetensors (each QWeight as <key>.wq / .scales / .biases),
+    deploy.json (meta + each QWeight's group size, bits, shape), and the source config.json."""
+    import json
+    import shutil
+    dst.mkdir(parents=True, exist_ok=True)
+    arrays, qmeta = {}, {}
+    for k, v in real.items():
+        if k == "lm_head.weight":
+            continue                                   # tied: = the embedding (checked by load_deploy)
+        if isinstance(v, M.QWeight):
+            arrays[f"{k}.wq"], arrays[f"{k}.scales"], arrays[f"{k}.biases"] = v.wq, v.scales, v.biases
+            qmeta[k] = {"group_size": v.group_size, "bits": v.bits, "shape": list(v.shape)}
+        else:
+            arrays[k] = v
+    assert real["lm_head.weight"] is real[EMB]
+    mx.save_safetensors(str(dst / "model.safetensors"), arrays)
+    (dst / "deploy.json").write_text(json.dumps({**meta, "qweights": qmeta}, indent=2))
+    shutil.copy(cfg_json, dst / "config.json")
+
+
+def load_deploy(src: Path):
+    """(Config, params) of a save_deploy directory, dtypes as saved, lm_head tied to the embedding."""
+    import json
+    src = Path(src)
+    qmeta = json.loads((src / "deploy.json").read_text())["qweights"]
+    arrays = mx.load(str(src / "model.safetensors"))
+    p = {}
+    for k, q in qmeta.items():
+        p[k] = M.QWeight(arrays.pop(f"{k}.wq"), arrays.pop(f"{k}.scales"), arrays.pop(f"{k}.biases"),
+                         q["group_size"], q["bits"], tuple(q["shape"]))
+    p.update(arrays)
+    p["lm_head.weight"] = p[EMB]
+    mx.eval(_arrays(p))
+    return M.Config.from_json(src / "config.json"), p
 
 
 def build_name(bits, method, hadamard, xrot, vocab_bits) -> str:

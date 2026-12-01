@@ -72,6 +72,10 @@ the results of the command it points to.
 | `eval.quant_study deploy_table` | `deploy_table.{json,csv}`, `deploy_table_curves.csv` |
 | `eval.quant_study deploy_pipeline` ← deploy_table | `deploy_pipeline.{json,csv}` |
 | `eval.quant_study deploy_zeroshot` ← deploy_table | `quality_zeroshot_{siso,mimo}-187m_W{4,3}-deploy.json` |
+| `eval.quant_study deploy_save --models siso-187m mimo-187m` ← deploy_table | `deploy_save.{json,csv}`; W4 deploy weights in `weights/<model>-W4-deploy/` |
+| `eval.quant_study deploy_save --models mimo-1.5b siso-1.5b --lean --out results/1.5b` ← deploy_table | `1.5b/deploy_save.{json,csv}` (lean build: fp32 Hessians, no fake-quant copy; fits 24 GB) |
+| `eval.stack` ← deploy_save | `stack.{json,csv,png}`: every method alone and combined, decode / prefill / memory / ppl |
+| `eval.stack --models mimo-1.5b siso-1.5b --out results/1.5b` ← deploy_save | `1.5b/stack.{json,csv,png}` |
 | `eval.rank contrib` | `rank_contrib.{json,csv,png}`, `rank_contrib_layer.csv` |
 | `eval.rank prune` ← contrib | `rank_prune.{json,csv,png}` |
 | `eval.spec_decode heads` | `draft_heads.{json,csv}` |
