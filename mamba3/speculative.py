@@ -75,6 +75,7 @@ class Result:
     seconds: float                      # decoding only (after the prompt prefill)
     accepted: list[int] = field(default_factory=list)   # accepted draft tokens per round
     k: int = 0
+    decode_peak_gb: float | None = None  # peak MLX memory while decoding (measure_peak=True)
 
     @property
     def ms_per_token(self) -> float:
@@ -114,9 +115,12 @@ class SpecDecoder:
         mx.eval(self.verify(mx.repeat(tok, k + 1)[None], cache)[0])
         mx.eval(self.target_step(tok, cache)[1], self.draft_step(tok, cache)[1])
 
-    def greedy(self, prompt: np.ndarray, n_new: int) -> Result:
-        """Target-only greedy decoding with the compiled step, pipelined as mamba3/generate.py (the baseline)."""
+    def greedy(self, prompt: np.ndarray, n_new: int, measure_peak: bool = False) -> Result:
+        """Target-only greedy decoding with the compiled step, pipelined as mamba3/generate.py (the baseline).
+        measure_peak: reset MLX's peak memory after the prefill and report the decode peak."""
         cache, tok = self.prefill(self.target, prompt)
+        if measure_peak:
+            mx.reset_peak_memory()
         out, t0 = [], time.perf_counter()
         for _ in range(n_new - 1):
             _, lg, cache = self.target_step(tok, cache)
@@ -125,11 +129,14 @@ class SpecDecoder:
             out.append(tok.item())          # the host reads token t while step t + 1 runs
             tok = nxt
         out.append(tok.item())
-        return Result(np.array(out), time.perf_counter() - t0)
+        return Result(np.array(out), time.perf_counter() - t0,
+                      decode_peak_gb=mx.get_peak_memory() / 1e9 if measure_peak else None)
 
-    def generate(self, prompt: np.ndarray, n_new: int, k: int) -> Result:
+    def generate(self, prompt: np.ndarray, n_new: int, k: int, measure_peak: bool = False) -> Result:
         cache, tok = self.prefill(self.target, prompt)
         dcache = to_draft_basis(self.draft, cache) if self.sync else self.prefill(self.draft, prompt)[0]
+        if measure_peak:
+            mx.reset_peak_memory()
         out, accepted, t0 = [tok.item()], [], time.perf_counter()
         while len(out) < n_new:
             drafts, dcaches, t = [], [], tok
@@ -153,7 +160,8 @@ class SpecDecoder:
                 dcache = dcaches[a] if a < k else self.draft_step(drafts[-1], dcaches[-1])[2]
             tok = mx.array(g[a:a + 1])
         mx.eval(_flat(cache))
-        return Result(np.array(out[:n_new]), time.perf_counter() - t0, accepted, k)
+        return Result(np.array(out[:n_new]), time.perf_counter() - t0, accepted, k,
+                      mx.get_peak_memory() / 1e9 if measure_peak else None)
 
     def _rollback(self, cache, vcache, scans, ids, a: int, k: int):
         """The target's cache after ids[0, :a + 1] (vcache is the cache after all k + 1)."""

@@ -1,0 +1,54 @@
+{
+  "meta": {
+    "precision": "native_bf16, real mx.quantized_matmul",
+    "build": "lean (fp32 Hessians)",
+    "decode": "compiled, median of 3 runs of 256 tokens",
+    "ppl": "WikiText-103 test, all 2048 windows"
+  },
+  "rows": [
+    {
+      "model": "mimo-1.5b",
+      "config": "bf16",
+      "weight_mb": 2999.88992,
+      "decode_ms": 16.863562501384877,
+      "decode_ms_runs": "16.86 16.88 16.82",
+      "prefill1024_ms": 1359.0526659972966,
+      "prefill4096_ms": 6799.566625006264,
+      "ppl_ctx2048": 11.466171073040147
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "W4 GPTQ + residual Hadamard + x Hadamard, vocab W8",
+      "bits": 4,
+      "x_hadamard": true,
+      "weight_mb": 1000.255488,
+      "decode_ms": 8.906375005608425,
+      "decode_ms_runs": "8.80 8.98 8.91",
+      "prefill1024_ms": 1383.5336249903776,
+      "prefill4096_ms": 7029.143457999453,
+      "ppl_ctx2048": 11.662910253608837
+    },
+    {
+      "model": "siso-1.5b",
+      "config": "bf16",
+      "weight_mb": 2990.452736,
+      "decode_ms": 16.24204199470114,
+      "decode_ms_runs": "16.21 16.25 16.24",
+      "prefill1024_ms": 608.8711660122499,
+      "prefill4096_ms": 2487.869624979794,
+      "ppl_ctx2048": 11.80875216592235
+    },
+    {
+      "model": "siso-1.5b",
+      "config": "W4 GPTQ + residual Hadamard, vocab W8",
+      "bits": 4,
+      "x_hadamard": false,
+      "weight_mb": 990.621696,
+      "decode_ms": 8.433604481979273,
+      "decode_ms_runs": "8.54 8.40 8.43",
+      "prefill1024_ms": 632.6698750199284,
+      "prefill4096_ms": 2584.210291010095,
+      "ppl_ctx2048": 11.997684485366626
+    }
+  ]
+}

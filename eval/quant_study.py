@@ -20,6 +20,8 @@ Deployable, weight-only (real mx.quantized_matmul):
   deploy_table    W4 / W3, RTN / GPTQ / + residual Hadamard / + x Hadamard, vocab bf16 / W8 / W4; A8 / A4 secondary
   deploy_pipeline real kernels: parity vs fake quant, MB, compiled decode (median of 3), prefill, ppl (needs deploy_table)
   deploy_zeroshot lm-eval zero-shot of the deploy_pipeline models
+  deploy_save     [--models siso-1.5b mimo-1.5b --bits 4 --lean --out results/1.5b] build the deploy_pipeline
+                  models, save them to weights/<model>-W<bits>-deploy, then MB / decode / prefill / ppl
 """
 
 from __future__ import annotations
@@ -643,6 +645,51 @@ def main_deploy_pipeline(args):
     write_csv(args.out / "deploy_pipeline.csv", rows)
 
 
+def deploy_dir(model: str, bits: int) -> Path:
+    return Path(f"weights/{model}-W{bits}-deploy")
+
+
+def main_deploy_save(args):
+    """The deploy_pipeline models for any checkpoint (e.g. --models siso-1.5b mimo-1.5b), saved to
+    weights/<model>-W<bits>-deploy (--lean: build(fake=False), no fake-quant copy and fp32 Hessians, which
+    fits 1.5B in 24 GB); x Hadamard as deploy_table chose for the same variant at 187M. Then bf16 and
+    each saved model: MB, compiled decode, prefill and perplexity as deploy_pipeline -> deploy_save.{json,csv}."""
+    from mamba3.quant import load_deploy, save_deploy
+    cal, rows = train_windows(), []
+    for model in args.models:
+        ref = f"{model.split('-')[0]}-187m"
+        cfg_bf, p_bf = M.load_model(f"weights/{model}-mlx", prec=M.NATIVE_BF16)
+        rows.append({"model": model, "config": "bf16", **speed_and_ppl(cfg_bf, p_bf)})
+        print(rows[-1], flush=True)
+        del p_bf
+        mx.clear_cache()
+        for bits in args.bits:
+            method, had, vb = next((m, h, v) for b, m, h, v in PIPELINE if b == bits)
+            xr = choose_xrot(Path("results"), ref, bits)
+            name, dst = build_name(bits, method, had, xr, vb), deploy_dir(model, bits)
+            if not (dst / "model.safetensors").exists():
+                t0 = time.time()
+                cfg = M.Config.from_json(f"weights/{model}-mlx/config.json")
+                _, real = build(cfg, M.load_model(f"weights/{model}-mlx")[1], cal, bits, method, had, xr, vb, fake=not args.lean)
+                save_deploy(real, Path(f"weights/{model}-mlx/config.json"), dst,
+                            {"model": model, "config": name, "x_hadamard_from": ref, "build_s": round(time.time() - t0),
+                             "calibration": "WikiText-103 train 64 x 2048",
+                             "hessians": "fp32 sums (lean build)" if args.lean else "float64"})
+                print(f"[{model}] built {name} in {time.time() - t0:.0f} s -> {dst}", flush=True)
+                del real
+                mx.clear_cache()
+            cfg, real = load_deploy(dst)
+            rows.append({"model": model, "config": name, "bits": bits, "x_hadamard": xr, **speed_and_ppl(cfg, real)})
+            print(f"  {rows[-1]}", flush=True)
+            del real
+            mx.clear_cache()
+    write_json(args.out / "deploy_save.json", {"meta": {"precision": "native_bf16, real mx.quantized_matmul",
+                                                        "build": "lean (fp32 Hessians)" if args.lean else "as deploy_pipeline",
+                                                            "decode": "compiled, median of 3 runs of 256 tokens",
+                                                            "ppl": "WikiText-103 test, all 2048 windows"}, "rows": rows})
+    write_csv(args.out / "deploy_save.csv", rows)
+
+
 def main_deploy_zeroshot(args):
     import lm_eval
     from eval.quality import TASKS, make_lm
@@ -665,7 +712,7 @@ STUDIES = {"ef": main_ef, "loo": main_loo, "weights": main_weights, "state": mai
            "state_rounding": main_state_rounding, "granularity": main_granularity, "modules": main_modules,
            "method": main_method, "method_exact": main_method_exact, "hadamard": main_hadamard,
            "deploy_table": main_deploy_table, "deploy_pipeline": main_deploy_pipeline,
-           "deploy_zeroshot": main_deploy_zeroshot}
+           "deploy_zeroshot": main_deploy_zeroshot, "deploy_save": main_deploy_save}
 
 
 def main():
@@ -673,6 +720,9 @@ def main():
     ap.add_argument("study", choices=list(STUDIES))
     ap.add_argument("--long", action="store_true", help="weights: 2 windows of 8192 instead of 4 of 4096")
     ap.add_argument("--out", type=Path, default=Path("results"))
+    ap.add_argument("--models", nargs="+", default=list(MODELS), help="deploy_save: checkpoints under weights/")
+    ap.add_argument("--bits", nargs="+", type=int, default=[4], help="deploy_save: block bit widths (of PIPELINE)")
+    ap.add_argument("--lean", action="store_true", help="deploy_save: fp32 Hessians, no fake-quant copy (1.5B)")
     args = ap.parse_args()
     mx.set_cache_limit(2 * 2**30)
     STUDIES[args.study](args)
