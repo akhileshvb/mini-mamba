@@ -1,0 +1,138 @@
+{
+  "meta": {
+    "precision": "native_bf16_kernels",
+    "prompts": "16 x 128 WikiText-103 test",
+    "generated": 128,
+    "decoding": "greedy, batch 1",
+    "draft": "<family>-187m W8, k = 3; n-gram: match >= 3 tokens, <= 10 drafted",
+    "mlx_lm_reference": "results/1.5b/kernels_baseline.csv, mlx-lm PR #1021, decode pipelined, batch 1"
+  },
+  "rows": [
+    {
+      "model": "siso-1.5b",
+      "config": "greedy (fused kernels)",
+      "ms_per_token": 13.728677875405992,
+      "tokens_per_s": 72.84022606367894,
+      "x_kernels_greedy": 1.0,
+      "x_mlx_lm": 1.207548303073681
+    },
+    {
+      "model": "siso-1.5b",
+      "config": "187m draft (chunked verify)",
+      "ms_per_token": 7.3118414532018505,
+      "tokens_per_s": 136.7644534417661,
+      "x_kernels_greedy": 1.8775951261079675,
+      "x_mlx_lm": 2.2672868083910904,
+      "tokens_per_forward": 3.08095952023988,
+      "ngram_rounds": 0,
+      "model_rounds": 667,
+      "identical": "2/16",
+      "prefix": 28.1875
+    },
+    {
+      "model": "siso-1.5b",
+      "config": "+ multistep verify",
+      "ms_per_token": 6.914639669616918,
+      "tokens_per_s": 144.62069576727512,
+      "x_kernels_greedy": 1.985450946306011,
+      "x_mlx_lm": 2.397527921047858,
+      "tokens_per_forward": 3.0669642857142856,
+      "ngram_rounds": 0,
+      "model_rounds": 672,
+      "identical": "9/16",
+      "prefix": 93.5625
+    },
+    {
+      "model": "siso-1.5b",
+      "config": "+ n-gram lookup",
+      "ms_per_token": 4.748423319711037,
+      "tokens_per_s": 210.59621955964417,
+      "x_kernels_greedy": 2.8912076601126295,
+      "x_mlx_lm": 3.4912729038026344,
+      "tokens_per_forward": 4.566964285714286,
+      "ngram_rounds": 179,
+      "model_rounds": 269,
+      "identical": "9/16",
+      "prefix": 96.5
+    },
+    {
+      "model": "siso-1.5b",
+      "config": "+ W8 target",
+      "ms_per_token": 4.271106770602273,
+      "tokens_per_s": 234.13135135907385,
+      "x_kernels_greedy": 3.214313903342224,
+      "x_mlx_lm": 3.8814392995270426,
+      "tokens_per_forward": 4.414686825053996,
+      "ngram_rounds": 180,
+      "model_rounds": 283,
+      "identical": "3/16",
+      "prefix": 32.75,
+      "w8_kl_vs_full": 0.004845764879898712,
+      "w8_dnll_vs_full": 0.0007390489336103201,
+      "w8_top1_agreement_vs_full": 0.962158203125
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "greedy (fused kernels)",
+      "ms_per_token": 14.238019308095318,
+      "tokens_per_s": 70.23448826420888,
+      "x_kernels_greedy": 1.0,
+      "x_mlx_lm": 1.2047413224989076
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "187m draft (chunked verify)",
+      "ms_per_token": 7.518230691857752,
+      "tokens_per_s": 133.01001804626725,
+      "x_kernels_greedy": 1.8937992051128598,
+      "x_mlx_lm": 2.2815381589150467,
+      "tokens_per_forward": 2.998542274052478,
+      "ngram_rounds": 0,
+      "model_rounds": 686,
+      "identical": "6/16",
+      "prefix": 60.5625
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "+ multistep verify",
+      "ms_per_token": 7.708931599495372,
+      "tokens_per_s": 129.71966180961576,
+      "x_kernels_greedy": 1.846951049484904,
+      "x_mlx_lm": 2.2250982499471887,
+      "tokens_per_forward": 3.053491827637444,
+      "ngram_rounds": 0,
+      "model_rounds": 673,
+      "identical": "13/16",
+      "prefix": 109.75
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "+ n-gram lookup",
+      "ms_per_token": 6.944511088022409,
+      "tokens_per_s": 143.99861809202903,
+      "x_kernels_greedy": 2.0502551047333535,
+      "x_mlx_lm": 2.4700270463365963,
+      "tokens_per_forward": 3.296774193548387,
+      "ngram_rounds": 284,
+      "model_rounds": 336,
+      "identical": "12/16",
+      "prefix": 105.875
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "+ W8 target",
+      "ms_per_token": 5.628223917938158,
+      "tokens_per_s": 177.67594441522144,
+      "x_kernels_greedy": 2.5297535271679936,
+      "x_mlx_lm": 3.0476986099166448,
+      "tokens_per_forward": 3.307443365695793,
+      "ngram_rounds": 289,
+      "model_rounds": 329,
+      "identical": "8/16",
+      "prefix": 80.5625,
+      "w8_kl_vs_full": 0.0011890408629974866,
+      "w8_dnll_vs_full": 0.0011817612685263157,
+      "w8_top1_agreement_vs_full": 0.983154296875
+    }
+  ]
+}

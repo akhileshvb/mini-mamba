@@ -40,7 +40,7 @@ the tests read.
 | `tests/test_mlx_parity.py` | MLX vs golden (CUDA_BF16), vs torch fp32/fp64, chunked vs loop, quant hooks |
 | `tests/test_precision.py` | native bf16/fp16 and wrapped angles vs fp32/fp64 |
 | `tests/test_studies.py` | smoke tests: g64 packing, GPTQ, rotations, real kernels, rank budget |
-| `tests/test_speculative.py` | speculative decoding: rebuilt states vs forward, draft state basis, output = greedy |
+| `tests/test_speculative.py` | speculative decoding: rebuilt states vs forward, draft state basis, output = greedy; multi-token decode kernel = decode kernel looped (bit-exact), hybrid decoder = greedy |
 | `tests/test_kernels.py` | fused Metal kernels vs the op-by-op path (decode step, chunk scans, rank-truncated, x Hadamard, W4 deploy weights, fallbacks, pipelined generation) |
 
 ## Results
@@ -92,13 +92,54 @@ the results of the command it points to.
 | `eval.kernels breakdown --models siso-1.5b mimo-1.5b --out results/1.5b` | `1.5b/kernels_breakdown.{json,csv,png}` |
 | `eval.spec_decode spec --models siso-1.5b mimo-1.5b --prec native_bf16 --drafts rtn --out results/1.5b/native_bf16` | `1.5b/native_bf16/spec_decode.{json,csv}` (op-by-op path) |
 | `eval.spec_decode spec --models siso-1.5b mimo-1.5b --prec native_bf16_kernels --drafts rtn --out results/1.5b/v2` | `1.5b/v2/spec_decode.{json,csv}` (fused kernels incl. the verify pass; `1.5b/spec_decode.*` is the same run before the fused verify) |
+| `eval.spec_hybrid --models siso-1.5b mimo-1.5b --out results/1.5b/hybrid` ← kernels baseline | `1.5b/hybrid/spec_hybrid.{json,csv}` |
 
 Model code: `mamba3/model.py` (MLX), `mamba3/reference_torch.py`, `mamba3/quant.py` (quantizers,
 GPTQ, Hadamard, real-kernel export), `mamba3/convert.py`, `mamba3/kernels.py` (fused Metal kernels:
 decode step, q/k rotation, chunk scan; on with `Precision.kernels`, e.g. `M.NATIVE_BF16_K`),
 `mamba3/generate.py` (greedy generation, pipelined decode), `mamba3/speculative.py` (greedy
-self-speculative decoding). Math with line citations into the
+self-speculative decoding; `HybridSpecDecoder`: 187M draft + n-gram prompt lookup),
+`mamba3/multistep.py` (T decode steps in one fused kernel: the speculative verify pass),
+`mamba3/demo.py` (live demo). Math with line citations into the
 vendored upstream sources (`third_party/mamba_ref/`): `docs/mamba3_math.md`.
+
+## Fast 1.5B decoding (demo)
+
+```
+python -m mamba3.demo --prompt "The capital of France is"      # baseline vs fast, streamed
+python -m mamba3.demo                                          # interactive
+python -m mamba3.demo --target w8                              # near-lossless W8 target
+```
+
+Batch-1 greedy decoding of siso-1.5b on an M4 Pro (`results/1.5b/hybrid/spec_hybrid.csv`, 16 WikiText-103
+prompts x 128 tokens; mlx-lm = the mlx-lm Mamba-3 port, pipelined, from `results/1.5b/kernels_baseline.csv`):
+
+| decoder | ms/token | tok/s | vs mlx-lm | vs fused greedy |
+|---|---|---|---|---|
+| mlx-lm PR #1021 | 16.58 | 60 | 1.00x | |
+| fused-kernel greedy | 13.73 | 73 | 1.21x | 1.00x |
+| + 187M W8 draft (k = 3, own state) | 6.91 | 145 | 2.40x | 1.99x |
+| + n-gram prompt lookup | 4.75 | 211 | 3.49x | 2.89x |
+| + W8 target (KL 0.005 vs bf16) | 4.27 | 234 | 3.88x | 3.21x |
+
+mimo-1.5b: 2.05x (bf16) and 2.53x (W8 target) over its fused greedy; its greedy text repeats less, so
+n-gram lookup finds fewer drafts. The n-gram gain depends on the text: it copies spans that already
+occurred (repetition, quotes, code, lists), so it is large where greedy decoding loops and small on
+novel text; the 187M-draft row is the gain on text with no repeats.
+
+How: (1) the 187M model of the same family shares the 1.5B's tokenizer and is 8x cheaper per step (1.7 ms
+at W8), so it drafts while keeping its own recurrent state; (2) prompt lookup proposes the continuation of
+the most recent earlier occurrence of the last >= 3 tokens at no model cost; (3) the verify pass runs the
+k + 1 tokens through `mamba3/multistep.py`: Linear layers on all rows at once (bf16 matmuls cost the same
+for 1 to 9 rows) and the mixer as the decode-step kernel with a loop over the tokens inside it, the state
+in registers and rounded to its storage dtypes between tokens as the cache stores it. That makes the
+verify arithmetic the decode step's (bit-exact on the same in_proj rows), so the verified text equals
+greedy decoding's far more often in bf16 (identical outputs 2/16 -> 9/16 siso, 6/16 -> 13/16 mimo vs the
+chunked verify). Rollback after a rejection reruns only that kernel over the accepted rows. Both
+decoders settle bf16 logit near-ties in fp32 on the top 4 candidates (`multistep.refined_argmax`).
+Where outputs still differ, the first difference is a near-tie of the top-2 logits (measured: gap 0 or
+one bf16 ulp) from 1-row vs T-row matmul rounding; in fp32 the hybrid decoder's output is exactly
+greedy's (`tests/test_speculative.py`).
 
 ## CUDA golden dump environment
 
