@@ -1,0 +1,1090 @@
+{
+  "meta": {
+    "model": "siso-1.5b",
+    "prec": "native_bf16_kernels",
+    "document_tokens": 512,
+    "preamble_tokens": 1024,
+    "recall": "tokens 96..256 of a document after re-reading its first 96",
+    "unseen": "256 tokens of new text right after the context"
+  },
+  "decay": [
+    {
+      "prefix": "blank state",
+      "survive_ratio_median": 0.31378841400146484,
+      "survive_ratio_p10": 0.09410394728183746,
+      "survive_ratio_p90": 0.622979998588562,
+      "logdec_ratio_median": 2.035759449005127
+    },
+    {
+      "prefix": "BOS",
+      "survive_ratio_median": 0.3184732496738434,
+      "survive_ratio_p10": 0.10792606323957443,
+      "survive_ratio_p90": 0.6205437183380127,
+      "logdec_ratio_median": 2.037078380584717
+    },
+    {
+      "prefix": "64-token prefix",
+      "survive_ratio_median": 0.558310329914093,
+      "survive_ratio_p10": 0.2745961844921112,
+      "survive_ratio_p90": 0.7897272706031799,
+      "logdec_ratio_median": 1.5471020936965942,
+      "other_text_p10": 0.8028144836425781,
+      "other_text_p90": 1.3774187564849854
+    },
+    {
+      "prefix": "256-token prefix",
+      "survive_ratio_median": 0.8241208791732788,
+      "survive_ratio_p10": 0.5582901239395142,
+      "survive_ratio_p90": 1.0,
+      "logdec_ratio_median": 1.1866121292114258,
+      "other_text_p10": 0.8936613202095032,
+      "other_text_p90": 1.326303243637085
+    },
+    {
+      "prefix": "512-token prefix",
+      "survive_ratio_median": 0.9163655042648315,
+      "survive_ratio_p10": 0.6900578141212463,
+      "survive_ratio_p90": 1.1600799560546875,
+      "logdec_ratio_median": 1.0833021402359009,
+      "other_text_p10": 0.9439135193824768,
+      "other_text_p90": 1.4715955257415771
+    },
+    {
+      "prefix": "1024-token prefix",
+      "survive_ratio_median": 1.041245460510254,
+      "survive_ratio_p10": 0.8710594773292542,
+      "survive_ratio_p90": 1.4128880500793457,
+      "logdec_ratio_median": 0.9635342359542847,
+      "other_text_p10": 0.7655240297317505,
+      "other_text_p90": 1.1723843812942505
+    },
+    {
+      "prefix": "2048-token prefix",
+      "survive_ratio_median": 1.0245578289031982,
+      "survive_ratio_p10": 0.8692551255226135,
+      "survive_ratio_p90": 1.3145852088928223,
+      "logdec_ratio_median": 0.9763026833534241,
+      "other_text_p10": 0.6950064897537231,
+      "other_text_p90": 1.151151180267334
+    },
+    {
+      "prefix": "4096-token prefix",
+      "survive_ratio_median": 1.0,
+      "survive_ratio_p10": 1.0,
+      "survive_ratio_p90": 1.0,
+      "logdec_ratio_median": 1.0,
+      "other_text_p10": 0.6822819113731384,
+      "other_text_p90": 1.0935434103012085
+    }
+  ],
+  "quality": [
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "true (run the model)",
+      "recall_nll": 1.1304790377616882,
+      "recall_top1": 0.727343738079071,
+      "recall_nll_earlier": 1.3991386890411377,
+      "recall_nll_last": 0.8618193864822388,
+      "unseen_nll": 2.061558723449707,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        1.3991,
+        0.8618
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "preamble only",
+      "recall_nll": 2.665854811668396,
+      "recall_top1": 0.47343751788139343,
+      "recall_nll_earlier": 2.585937023162842,
+      "recall_nll_last": 2.74577260017395,
+      "unseen_nll": 2.6251220703125,
+      "unseen_kl": 0.575851321220398,
+      "recall_nll_per_doc": [
+        2.5859,
+        2.7458
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "last document only",
+      "recall_nll": 1.6308168470859528,
+      "recall_top1": 0.65234375,
+      "recall_nll_earlier": 2.436239242553711,
+      "recall_nll_last": 0.8253944516181946,
+      "unseen_nll": 2.0959248542785645,
+      "unseen_kl": 0.036576878279447556,
+      "recall_nll_per_doc": [
+        2.4362,
+        0.8254
+      ],
+      "earlier_kept": 0.1261358196293016
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "state average (soup)",
+      "recall_nll": 1.9109885692596436,
+      "recall_top1": 0.574999988079071,
+      "recall_nll_earlier": 1.8528711795806885,
+      "recall_nll_last": 1.9691059589385986,
+      "unseen_nll": 2.105142593383789,
+      "unseen_kl": 0.05588275566697121,
+      "recall_nll_per_doc": [
+        1.8529,
+        1.9691
+      ],
+      "earlier_kept": 0.6176835798515526
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 1.7508510947227478,
+      "recall_top1": 0.6289062798023224,
+      "recall_nll_earlier": 2.4836957454681396,
+      "recall_nll_last": 1.018006443977356,
+      "unseen_nll": 2.139265775680542,
+      "unseen_kl": 0.0640193372964859,
+      "recall_nll_per_doc": [
+        2.4837,
+        1.018
+      ],
+      "earlier_kept": 0.08614882137525606
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "warm segment",
+      "recall_nll": 1.1669265031814575,
+      "recall_top1": 0.7230468988418579,
+      "recall_nll_earlier": 1.476218819618225,
+      "recall_nll_last": 0.8576341867446899,
+      "unseen_nll": 2.0773305892944336,
+      "unseen_kl": 0.015584667213261127,
+      "recall_nll_per_doc": [
+        1.4762,
+        0.8576
+      ],
+      "earlier_kept": 0.935052040131038
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "blank segment (published composition)",
+      "recall_nll": 1.2980746924877167,
+      "recall_top1": 0.7113281190395355,
+      "recall_nll_earlier": 2.061561346054077,
+      "recall_nll_last": 0.5345880389213562,
+      "unseen_nll": 2.1155714988708496,
+      "unseen_kl": 0.05389278009533882,
+      "recall_nll_per_doc": [
+        2.0616,
+        0.5346
+      ],
+      "earlier_kept": 0.441840590799979
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "BOS segment",
+      "recall_nll": 1.3082531988620758,
+      "recall_top1": 0.7136718928813934,
+      "recall_nll_earlier": 2.0869011878967285,
+      "recall_nll_last": 0.5296052098274231,
+      "unseen_nll": 2.11979341506958,
+      "unseen_kl": 0.05580327659845352,
+      "recall_nll_per_doc": [
+        2.0869,
+        0.5296
+      ],
+      "earlier_kept": 0.42048916055770097
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 1.1321963369846344,
+      "recall_top1": 0.723828136920929,
+      "recall_nll_earlier": 1.4395670890808105,
+      "recall_nll_last": 0.8248255848884583,
+      "unseen_nll": 2.0891308784484863,
+      "unseen_kl": 0.03315633907914162,
+      "recall_nll_per_doc": [
+        1.4396,
+        0.8248
+      ],
+      "earlier_kept": 0.9659349032794252
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "true (run the model)",
+      "recall_nll": 1.5112743079662323,
+      "recall_top1": 0.6439453214406967,
+      "recall_nll_earlier": 1.7967558701833088,
+      "recall_nll_last": 0.6548296213150024,
+      "unseen_nll": 2.2379958629608154,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        1.9906,
+        1.8553,
+        1.5444,
+        0.6548
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "preamble only",
+      "recall_nll": 2.5588225722312927,
+      "recall_top1": 0.47636719048023224,
+      "recall_nll_earlier": 2.611248334248861,
+      "recall_nll_last": 2.401545286178589,
+      "unseen_nll": 2.8002846240997314,
+      "unseen_kl": 0.5682718753814697,
+      "recall_nll_per_doc": [
+        2.7041,
+        2.6054,
+        2.5243,
+        2.4015
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "last document only",
+      "recall_nll": 2.033955752849579,
+      "recall_top1": 0.5685546919703484,
+      "recall_nll_earlier": 2.5054051876068115,
+      "recall_nll_last": 0.6196074485778809,
+      "unseen_nll": 2.2920188903808594,
+      "unseen_kl": 0.07202320545911789,
+      "recall_nll_per_doc": [
+        2.5544,
+        2.5137,
+        2.4482,
+        0.6196
+      ],
+      "earlier_kept": 0.12994981698631264
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "state average (soup)",
+      "recall_nll": 2.2440102100372314,
+      "recall_top1": 0.5150390788912773,
+      "recall_nll_earlier": 2.28651762008667,
+      "recall_nll_last": 2.116487979888916,
+      "unseen_nll": 2.416923999786377,
+      "unseen_kl": 0.18353909254074097,
+      "recall_nll_per_doc": [
+        2.2995,
+        2.3115,
+        2.2485,
+        2.1165
+      ],
+      "earlier_kept": 0.39869087620687416
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 2.158869504928589,
+      "recall_top1": 0.5453125089406967,
+      "recall_nll_earlier": 2.5803701082865396,
+      "recall_nll_last": 0.8943676948547363,
+      "unseen_nll": 2.3755359649658203,
+      "unseen_kl": 0.13593722879886627,
+      "recall_nll_per_doc": [
+        2.6428,
+        2.6125,
+        2.4858,
+        0.8944
+      ],
+      "earlier_kept": 0.03791100264843717
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment",
+      "recall_nll": 1.5466050654649734,
+      "recall_top1": 0.6392578184604645,
+      "recall_nll_earlier": 1.8139417171478271,
+      "recall_nll_last": 0.7445951104164124,
+      "unseen_nll": 2.294800043106079,
+      "unseen_kl": 0.047944121062755585,
+      "recall_nll_per_doc": [
+        2.0752,
+        1.7782,
+        1.5884,
+        0.7446
+      ],
+      "earlier_kept": 0.9788999312790018
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "blank segment (published composition)",
+      "recall_nll": 1.846361093223095,
+      "recall_top1": 0.6064453199505806,
+      "recall_nll_earlier": 2.3269850413004556,
+      "recall_nll_last": 0.4044892489910126,
+      "unseen_nll": 2.3066213130950928,
+      "unseen_kl": 0.07328851521015167,
+      "recall_nll_per_doc": [
+        2.504,
+        2.5114,
+        1.9656,
+        0.4045
+      ],
+      "earlier_kept": 0.34900665812118203
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "BOS segment",
+      "recall_nll": 1.839794509112835,
+      "recall_top1": 0.606640636920929,
+      "recall_nll_earlier": 2.3140259186426797,
+      "recall_nll_last": 0.41710028052330017,
+      "unseen_nll": 2.3084378242492676,
+      "unseen_kl": 0.07358522713184357,
+      "recall_nll_per_doc": [
+        2.5093,
+        2.5272,
+        1.9056,
+        0.4171
+      ],
+      "earlier_kept": 0.36491733038583407
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, other preamble text (64 tokens)",
+      "recall_nll": 1.70668463408947,
+      "recall_top1": 0.6236328333616257,
+      "recall_nll_earlier": 2.114535371462504,
+      "recall_nll_last": 0.48313242197036743,
+      "unseen_nll": 2.310694694519043,
+      "unseen_kl": 0.06898131966590881,
+      "recall_nll_per_doc": [
+        2.4231,
+        2.3561,
+        1.5644,
+        0.4831
+      ],
+      "earlier_kept": 0.6098435341034419
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, other preamble text (256 tokens)",
+      "recall_nll": 1.5879782289266586,
+      "recall_top1": 0.6373046934604645,
+      "recall_nll_earlier": 1.9100882609685261,
+      "recall_nll_last": 0.6216481328010559,
+      "unseen_nll": 2.3284597396850586,
+      "unseen_kl": 0.07723404467105865,
+      "recall_nll_per_doc": [
+        2.2882,
+        2.0252,
+        1.4169,
+        0.6216
+      ],
+      "earlier_kept": 0.8608552002807774
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 1.556220903992653,
+      "recall_top1": 0.6421875208616257,
+      "recall_nll_earlier": 1.8138073682785034,
+      "recall_nll_last": 0.7834615111351013,
+      "unseen_nll": 2.304422378540039,
+      "unseen_kl": 0.06423749029636383,
+      "recall_nll_per_doc": [
+        2.0454,
+        1.8781,
+        1.518,
+        0.7835
+      ],
+      "earlier_kept": 0.9790648792377012
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, other preamble text (2048 tokens)",
+      "recall_nll": 1.6386778354644775,
+      "recall_top1": 0.6255859434604645,
+      "recall_nll_earlier": 1.9371143579483032,
+      "recall_nll_last": 0.7433682680130005,
+      "unseen_nll": 2.299121856689453,
+      "unseen_kl": 0.05023830384016037,
+      "recall_nll_per_doc": [
+        2.1752,
+        2.005,
+        1.6311,
+        0.7434
+      ],
+      "earlier_kept": 0.8276736815164712
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, stored with the codec (theta=0.001)",
+      "recall_nll": 1.5458020269870758,
+      "recall_top1": 0.6423828154802322,
+      "recall_nll_earlier": 1.8133901755015056,
+      "recall_nll_last": 0.7430375814437866,
+      "unseen_nll": 2.293797016143799,
+      "unseen_kl": 0.047974418848752975,
+      "recall_nll_per_doc": [
+        2.0757,
+        1.7782,
+        1.5863,
+        0.743
+      ],
+      "mb_per_document": 2.83979575,
+      "earlier_kept": 0.9795770911922667
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, stored with the codec (theta=0.003)",
+      "recall_nll": 1.5481495708227158,
+      "recall_top1": 0.6423828303813934,
+      "recall_nll_earlier": 1.8146868546803792,
+      "recall_nll_last": 0.7485377192497253,
+      "unseen_nll": 2.292513608932495,
+      "unseen_kl": 0.04817511513829231,
+      "recall_nll_per_doc": [
+        2.0786,
+        1.7767,
+        1.5887,
+        0.7485
+      ],
+      "mb_per_document": 2.11389396875,
+      "earlier_kept": 0.9779850823817724
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "true (run the model)",
+      "recall_nll": 1.9486342072486877,
+      "recall_top1": 0.5654297024011612,
+      "recall_nll_earlier": 2.106454713003976,
+      "recall_nll_last": 0.8438906669616699,
+      "unseen_nll": 2.2932686805725098,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        2.639,
+        2.5322,
+        2.1537,
+        2.206,
+        2.0192,
+        1.5746,
+        1.6204,
+        0.8439
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "preamble only",
+      "recall_nll": 2.5789954364299774,
+      "recall_top1": 0.47587890923023224,
+      "recall_nll_earlier": 2.5938197544642856,
+      "recall_nll_last": 2.4752252101898193,
+      "unseen_nll": 2.9651031494140625,
+      "unseen_kl": 0.7172880172729492,
+      "recall_nll_per_doc": [
+        2.8648,
+        2.7929,
+        2.4251,
+        2.5486,
+        2.441,
+        2.4879,
+        2.5965,
+        2.4752
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "last document only",
+      "recall_nll": 2.289660446345806,
+      "recall_top1": 0.5210937634110451,
+      "recall_nll_earlier": 2.5017362322126115,
+      "recall_nll_last": 0.8051299452781677,
+      "unseen_nll": 2.3570399284362793,
+      "unseen_kl": 0.09511706233024597,
+      "recall_nll_per_doc": [
+        2.7396,
+        2.7249,
+        2.3255,
+        2.5299,
+        2.3603,
+        2.3607,
+        2.4713,
+        0.8051
+      ],
+      "earlier_kept": 0.1889415826292359
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "state average (soup)",
+      "recall_nll": 2.352713108062744,
+      "recall_top1": 0.5036132968962193,
+      "recall_nll_earlier": 2.361558267048427,
+      "recall_nll_last": 2.290796995162964,
+      "unseen_nll": 2.5594730377197266,
+      "unseen_kl": 0.3046555817127228,
+      "recall_nll_per_doc": [
+        2.5824,
+        2.5465,
+        2.1919,
+        2.3657,
+        2.2044,
+        2.2523,
+        2.3878,
+        2.2908
+      ],
+      "earlier_kept": 0.4765657518641984
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 2.4454997777938843,
+      "recall_top1": 0.49785156920552254,
+      "recall_nll_earlier": 2.6022521427699496,
+      "recall_nll_last": 1.3482332229614258,
+      "unseen_nll": 2.5000855922698975,
+      "unseen_kl": 0.19023066759109497,
+      "recall_nll_per_doc": [
+        2.8345,
+        2.8149,
+        2.4129,
+        2.6281,
+        2.4726,
+        2.5145,
+        2.5382,
+        1.3482
+      ],
+      "earlier_kept": -0.01730199663151422
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "warm segment",
+      "recall_nll": 2.0161224603652954,
+      "recall_top1": 0.5544921942055225,
+      "recall_nll_earlier": 2.1544827222824097,
+      "recall_nll_last": 1.0476006269454956,
+      "unseen_nll": 2.344630241394043,
+      "unseen_kl": 0.06299037486314774,
+      "recall_nll_per_doc": [
+        2.6693,
+        2.6026,
+        2.2366,
+        2.2275,
+        2.1139,
+        1.7102,
+        1.5213,
+        1.0476
+      ],
+      "earlier_kept": 0.901453725251763
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "blank segment (published composition)",
+      "recall_nll": 2.18670891225338,
+      "recall_top1": 0.5386718809604645,
+      "recall_nll_earlier": 2.4222539833613803,
+      "recall_nll_last": 0.5378934144973755,
+      "unseen_nll": 2.3390986919403076,
+      "unseen_kl": 0.07530662417411804,
+      "recall_nll_per_doc": [
+        2.7626,
+        2.736,
+        2.34,
+        2.5559,
+        2.3599,
+        2.1784,
+        2.023,
+        0.5379
+      ],
+      "earlier_kept": 0.35202724140581887
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "BOS segment",
+      "recall_nll": 2.1915677934885025,
+      "recall_top1": 0.537988293915987,
+      "recall_nll_earlier": 2.4279459544590543,
+      "recall_nll_last": 0.5369206666946411,
+      "unseen_nll": 2.3436946868896484,
+      "unseen_kl": 0.07913002371788025,
+      "recall_nll_per_doc": [
+        2.7624,
+        2.7403,
+        2.3411,
+        2.5621,
+        2.3747,
+        2.1989,
+        2.0162,
+        0.5369
+      ],
+      "earlier_kept": 0.34034817004563495
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 2.006324365735054,
+      "recall_top1": 0.5579101741313934,
+      "recall_nll_earlier": 2.1490341084344045,
+      "recall_nll_last": 1.0073561668395996,
+      "unseen_nll": 2.3550143241882324,
+      "unseen_kl": 0.07917340844869614,
+      "recall_nll_per_doc": [
+        2.6844,
+        2.6211,
+        2.217,
+        2.2356,
+        2.0614,
+        1.6323,
+        1.5915,
+        1.0074
+      ],
+      "earlier_kept": 0.9126334640194008
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "true (run the model)",
+      "recall_nll": 3.2152344584465027,
+      "recall_top1": 0.46015626192092896,
+      "recall_nll_earlier": 3.5847884813944497,
+      "recall_nll_last": 2.106572389602661,
+      "unseen_nll": 4.747655868530273,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        4.0656,
+        3.6901,
+        2.9987,
+        2.1066
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "preamble only",
+      "recall_nll": 4.698359966278076,
+      "recall_top1": 0.32207031548023224,
+      "recall_nll_earlier": 4.762766043345134,
+      "recall_nll_last": 4.505141735076904,
+      "unseen_nll": 4.9351067543029785,
+      "unseen_kl": 0.6049820780754089,
+      "recall_nll_per_doc": [
+        4.7596,
+        4.8378,
+        4.6909,
+        4.5051
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "last document only",
+      "recall_nll": 3.904772102832794,
+      "recall_top1": 0.4042968824505806,
+      "recall_nll_earlier": 4.531705379486084,
+      "recall_nll_last": 2.023972272872925,
+      "unseen_nll": 4.766433238983154,
+      "unseen_kl": 0.16828349232673645,
+      "recall_nll_per_doc": [
+        4.5584,
+        4.6695,
+        4.3671,
+        2.024
+      ],
+      "earlier_kept": 0.19615030992307061
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "state average (soup)",
+      "recall_nll": 4.069057762622833,
+      "recall_top1": 0.3687499985098839,
+      "recall_nll_earlier": 4.1166001955668134,
+      "recall_nll_last": 3.9264304637908936,
+      "unseen_nll": 4.717536926269531,
+      "unseen_kl": 0.27587348222732544,
+      "recall_nll_per_doc": [
+        4.1797,
+        4.1579,
+        4.0123,
+        3.9264
+      ],
+      "earlier_kept": 0.5485383326897122
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 4.128531754016876,
+      "recall_top1": 0.38261719048023224,
+      "recall_nll_earlier": 4.680524031321208,
+      "recall_nll_last": 2.472554922103882,
+      "unseen_nll": 4.800338268280029,
+      "unseen_kl": 0.29246559739112854,
+      "recall_nll_per_doc": [
+        4.683,
+        4.7692,
+        4.5894,
+        2.4726
+      ],
+      "earlier_kept": 0.06981628061551214
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "warm segment",
+      "recall_nll": 3.2539880871772766,
+      "recall_top1": 0.4576171934604645,
+      "recall_nll_earlier": 3.639063517252604,
+      "recall_nll_last": 2.098761796951294,
+      "unseen_nll": 4.745794296264648,
+      "unseen_kl": 0.06500782072544098,
+      "recall_nll_per_doc": [
+        4.2034,
+        3.78,
+        2.9338,
+        2.0988
+      ],
+      "earlier_kept": 0.9539252379576084
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "blank segment (published composition)",
+      "recall_nll": 3.6832893192768097,
+      "recall_top1": 0.4261718839406967,
+      "recall_nll_earlier": 4.361527601877849,
+      "recall_nll_last": 1.6485744714736938,
+      "unseen_nll": 4.82582950592041,
+      "unseen_kl": 0.17980735003948212,
+      "recall_nll_per_doc": [
+        4.6355,
+        4.6911,
+        3.758,
+        1.6486
+      ],
+      "earlier_kept": 0.3406163703176572
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "BOS segment",
+      "recall_nll": 3.690536707639694,
+      "recall_top1": 0.4251953139901161,
+      "recall_nll_earlier": 4.369250615437825,
+      "recall_nll_last": 1.6543949842453003,
+      "unseen_nll": 4.828795433044434,
+      "unseen_kl": 0.18289026618003845,
+      "recall_nll_per_doc": [
+        4.6379,
+        4.6922,
+        3.7776,
+        1.6544
+      ],
+      "earlier_kept": 0.33406020676290527
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 3.357914626598358,
+      "recall_top1": 0.45292970538139343,
+      "recall_nll_earlier": 3.789201100667318,
+      "recall_nll_last": 2.0640552043914795,
+      "unseen_nll": 4.773220062255859,
+      "unseen_kl": 0.097911536693573,
+      "recall_nll_per_doc": [
+        4.3121,
+        3.9424,
+        3.1131,
+        2.0641
+      ],
+      "earlier_kept": 0.8264715510078401
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "true (run the model)",
+      "recall_nll": 3.2229132652282715,
+      "recall_top1": 0.4556640759110451,
+      "recall_nll_earlier": 3.6231178442637124,
+      "recall_nll_last": 2.0222995281219482,
+      "unseen_nll": 4.752002716064453,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        4.1257,
+        3.7383,
+        3.0054,
+        2.0223
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "preamble only",
+      "recall_nll": 4.8455915451049805,
+      "recall_top1": 0.32011719793081284,
+      "recall_nll_earlier": 4.940138022104899,
+      "recall_nll_last": 4.561952114105225,
+      "unseen_nll": 5.338254928588867,
+      "unseen_kl": 1.0642974376678467,
+      "recall_nll_per_doc": [
+        4.9277,
+        4.9968,
+        4.8959,
+        4.562
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "last document only",
+      "recall_nll": 3.829611510038376,
+      "recall_top1": 0.4203125089406967,
+      "recall_nll_earlier": 4.566287040710449,
+      "recall_nll_last": 1.6195849180221558,
+      "unseen_nll": 4.802346229553223,
+      "unseen_kl": 0.20728440582752228,
+      "recall_nll_per_doc": [
+        4.597,
+        4.701,
+        4.4009,
+        1.6196
+      ],
+      "earlier_kept": 0.28386124046121564
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "state average (soup)",
+      "recall_nll": 3.997589945793152,
+      "recall_top1": 0.3753906264901161,
+      "recall_nll_earlier": 4.063036521275838,
+      "recall_nll_last": 3.8012502193450928,
+      "unseen_nll": 4.728466510772705,
+      "unseen_kl": 0.2949989140033722,
+      "recall_nll_per_doc": [
+        4.16,
+        4.0654,
+        3.9637,
+        3.8013
+      ],
+      "earlier_kept": 0.6659742315161604
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 4.189041495323181,
+      "recall_top1": 0.3789062574505806,
+      "recall_nll_earlier": 4.71284023920695,
+      "recall_nll_last": 2.617645263671875,
+      "unseen_nll": 4.83858060836792,
+      "unseen_kl": 0.3184754550457001,
+      "recall_nll_per_doc": [
+        4.7194,
+        4.7932,
+        4.6259,
+        2.6176
+      ],
+      "earlier_kept": 0.17258489028659207
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "warm segment",
+      "recall_nll": 3.482904613018036,
+      "recall_top1": 0.4371093809604645,
+      "recall_nll_earlier": 4.02222998936971,
+      "recall_nll_last": 1.8649284839630127,
+      "unseen_nll": 4.825645446777344,
+      "unseen_kl": 0.1274445503950119,
+      "recall_nll_per_doc": [
+        4.5796,
+        4.2288,
+        3.2582,
+        1.8649
+      ],
+      "earlier_kept": 0.6969582153553576
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "blank segment (published composition)",
+      "recall_nll": 3.67059788107872,
+      "recall_top1": 0.4291015788912773,
+      "recall_nll_earlier": 4.34814993540446,
+      "recall_nll_last": 1.6379417181015015,
+      "unseen_nll": 4.818429470062256,
+      "unseen_kl": 0.1548961102962494,
+      "recall_nll_per_doc": [
+        4.6195,
+        4.6756,
+        3.7493,
+        1.6379
+      ],
+      "earlier_kept": 0.449490521603705
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "BOS segment",
+      "recall_nll": 3.677623748779297,
+      "recall_top1": 0.4291015639901161,
+      "recall_nll_earlier": 4.356109619140625,
+      "recall_nll_last": 1.6421661376953125,
+      "unseen_nll": 4.82081413269043,
+      "unseen_kl": 0.15737102925777435,
+      "recall_nll_per_doc": [
+        4.6218,
+        4.6775,
+        3.769,
+        1.6422
+      ],
+      "earlier_kept": 0.44344681485563353
+    },
+    {
+      "model": "siso-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 3.495969980955124,
+      "recall_top1": 0.43535156548023224,
+      "recall_nll_earlier": 4.0405019124348955,
+      "recall_nll_last": 1.862374186515808,
+      "unseen_nll": 4.828773498535156,
+      "unseen_kl": 0.1331115961074829,
+      "recall_nll_per_doc": [
+        4.5826,
+        4.2594,
+        3.2795,
+        1.8624
+      ],
+      "earlier_kept": 0.6830845303711715
+    }
+  ],
+  "latency": [
+    {
+      "model": "siso-1.5b",
+      "docs": 1,
+      "tokens": 512,
+      "prefill_ms": 220.1881248038262,
+      "append_ms": 4.009833093732595,
+      "speedup": 54.91204238599911,
+      "unpack_ms_per_doc": 64.90395800210536,
+      "speedup_from_disk": 3.1951242458510527,
+      "segment_mb_dense": 51.720192,
+      "segment_mb_packed": 2.161919
+    },
+    {
+      "model": "siso-1.5b",
+      "docs": 4,
+      "tokens": 2048,
+      "prefill_ms": 971.7986660543829,
+      "append_ms": 14.700541971251369,
+      "speedup": 66.10631553277757,
+      "unpack_ms_per_doc": 64.90395800210536,
+      "speedup_from_disk": 3.542619975453578,
+      "segment_mb_dense": 51.720192,
+      "segment_mb_packed": 2.161919
+    },
+    {
+      "model": "siso-1.5b",
+      "docs": 16,
+      "tokens": 8192,
+      "prefill_ms": 3889.576999936253,
+      "append_ms": 55.8267910964787,
+      "speedup": 69.6722294715877,
+      "unpack_ms_per_doc": 64.90395800210536,
+      "speedup_from_disk": 3.554429425925935,
+      "segment_mb_dense": 51.720192,
+      "segment_mb_packed": 2.161919
+    }
+  ]
+}
