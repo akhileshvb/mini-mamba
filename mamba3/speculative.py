@@ -209,20 +209,33 @@ class HybridSpecDecoder:
 
     def __init__(self, cfg, target: dict, draft_cfg, draft: dict, prec=M.NATIVE_BF16_K, k_max: int = 3,
                  tau: float = 0.4, ngram: bool = True, adaptive: bool = False, k_ngram: int = 10,
-                 multistep: bool = True, ngram_min: int = 3, refine: bool = False):
+                 multistep: bool = True, ngram_min: int = 3, refine: bool = False, cert=None,
+                 pearl: bool = False, draft_rows: mx.array | None = None):
         self.cfg, self.dcfg, self.target, self.draft, self.prec = cfg, draft_cfg, target, draft, prec
         self.k_max, self.tau, self.ngram, self.adaptive, self.k_ngram = k_max, tau, ngram, adaptive, k_ngram
         self.ngram_min = ngram_min
         self.refine = refine and multistep    # settle bf16 near-ties in fp32 (multistep.refined_argmax)
         self.multistep = multistep      # verify with mamba3/multistep.py (fused T-token decode) vs chunked
+        self.cert = cert if multistep else None   # mamba3.certified.CertifiedHead: verify skips the lm_head
+        # PEARL-style post-verify drafting: while the target verifies a model round that follows a fully
+        # accepted one, a second GPU stream drafts the next round, assuming every draft is accepted and the
+        # target's bonus token equals the draft's next guess; used only if both hold.
+        self.pearl = pearl and not adaptive
+        # draft_rows: the draft's bf16 lm_head rows (V, D). With a low-bit draft lm_head (cheaper to read),
+        # the draft's token is its top-8 under that head rescored exactly against these rows, which gives
+        # back the full-precision draft's choices (top-1 agreement with the target unchanged).
+        self.draft_rows = draft_rows
+        self.side = mx.new_stream(mx.gpu) if self.pearl else None
         self.target_step = M.compile_step(cfg, target, prec)
         self.draft_step = M.compile_step(draft_cfg, draft, prec)
         if multistep:
             from mamba3 import multistep as MS
             self._ms = MS
-            self.verify = MS.compile_verify(cfg, target, prec)
+            self.verify = MS.compile_verify(cfg, target, prec, logits=self.cert is None)
+            self.rollback = MS.compile_rollback(cfg, target, prec)
             draft_verify = MS.compile_verify(draft_cfg, draft, prec)
             self.draft_fwd = lambda ids, c: draft_verify(ids, c)[:2]
+            self.draft_fwd_h = lambda ids, c: (lambda o: (o[0], o[1], o[2][-1]))(draft_verify(ids, c))
         else:
             self.verify = compile_forward(cfg, target, prec, scan=True)
             self.draft_fwd = compile_forward(draft_cfg, draft, prec, scan=False)
@@ -242,6 +255,8 @@ class HybridSpecDecoder:
             lg, c, sc = self.verify(ids, cache)
             mx.eval(lg, _flat(c), [list(s) if isinstance(s, tuple) else s for s in sc])
             mx.eval(self.draft_fwd(ids, dcache)[0])
+            if self.multistep:
+                mx.eval(_flat(self.rollback(sc, cache, n - 1)))
         mx.eval(self.target_step(tok, cache)[1], self.draft_step(tok, dcache)[1])
 
     def _catch_up(self, dcache, pend: list[int]):
@@ -253,23 +268,40 @@ class HybridSpecDecoder:
         return M.forward_chunked(self.dcfg, self.draft, mx.array(pend)[None], dcache, self.prec, logits=False,
                                  layer_eval=False)[2]
 
-    def _model_draft(self, tok, dcache):
+    def _dpick(self, fh, lg):
+        """The draft's next token from its final hidden fh (1, D) and logits lg (1, V)."""
+        if self.draft_rows is None:
+            return mx.argmax(lg, axis=-1)
+        cand = mx.argpartition(-lg, 7, axis=-1)[..., :8]                              # (1, 8)
+        ex = (self.draft_rows[cand].astype(mx.float32) * fh.astype(mx.float32)[..., None, :]).sum(-1)
+        return mx.take_along_axis(cand, mx.argmax(ex, axis=-1)[..., None], axis=-1)[..., 0]
+
+    def _pmax(self, lg):
+        return mx.softmax(lg.astype(mx.float32), axis=-1).max(axis=-1) if self.adaptive else None
+
+    def _model_draft(self, tok, dcache, pend: list[int] | None = None):
         """Draft until k_max tokens or a token with draft probability < tau. Returns (drafts, caches
-        after each draft's input, i.e. dcaches[i] has consumed tok, d_1 .. d_i)."""
+        after each draft's input, i.e. dcaches[i] has consumed tok, d_1 .. d_i). Tokens the draft has
+        not seen yet (pend) go into its first step as one multi-token forward, which costs about one step
+        (the matmuls are weight-bound), instead of a catch-up step before it."""
         drafts, dcaches = [], []
         t = tok
-        _, lg, dcache = self.draft_step(t, dcache)
-        nxt = mx.argmax(lg, axis=-1)
-        pmax = mx.softmax(lg.astype(mx.float32), axis=-1).max(axis=-1)
-        mx.async_eval(nxt, pmax)
+        if pend and self.multistep and len(pend) + 1 <= max(self.k_max, self.k_ngram) + 1:
+            lg, dcache, fh = self.draft_fwd_h(mx.concatenate([mx.array(pend), tok])[None], dcache)
+            lg, fh = lg[0, -1:], fh[0, -1:]
+        else:
+            if pend:
+                dcache = self._catch_up(dcache, pend)
+            fh, lg, dcache = self.draft_step(t, dcache)
+        nxt, pmax = self._dpick(fh, lg), self._pmax(lg)
+        mx.async_eval(nxt, *([pmax] if self.adaptive else []))
         dcaches.append(dcache)
         for i in range(self.k_max):
             cur, pcur = nxt, pmax
             if i + 1 < self.k_max:   # queue the next step before reading this one's probability
-                _, lg, dcache2 = self.draft_step(cur, dcache)
-                nxt = mx.argmax(lg, axis=-1)
-                pmax = mx.softmax(lg.astype(mx.float32), axis=-1).max(axis=-1)
-                mx.async_eval(nxt, pmax)
+                fh, lg, dcache2 = self.draft_step(cur, dcache)
+                nxt, pmax = self._dpick(fh, lg), self._pmax(lg)
+                mx.async_eval(nxt, *([pmax] if self.adaptive else []))
             drafts.append(cur)
             if self.adaptive and pcur.item() < self.tau:
                 break
@@ -287,8 +319,10 @@ class HybridSpecDecoder:
         out, accepted, t0 = [tok.item()], [], time.perf_counter()
         if on_tokens:
             on_tokens(out[:], "target")
-        self.stats = {"ngram_rounds": 0, "model_rounds": 0, "ngram_accepted": 0, "model_accepted": 0, "drafted": 0}
-        pend: list[int] = []          # tokens the draft has not consumed, before `tok`
+        self.stats = {"ngram_rounds": 0, "model_rounds": 0, "ngram_accepted": 0, "model_accepted": 0, "drafted": 0,
+                      "cert_fallback": 0, "pearl_tries": 0, "pearl_hits": 0}
+        pend: list[int] = []
+        pre, last_full = None, False          # tokens the draft has not consumed, before `tok`
         while len(out) < n_new:
             hist = ctx + out
             d = ngram_draft(hist, min(self.k_ngram, n_new - len(out)), ngram_min=self.ngram_min) if self.ngram else []
@@ -296,18 +330,45 @@ class HybridSpecDecoder:
             if d:
                 self.stats["ngram_rounds"] += 1
                 drafts = [mx.array([x]) for x in d]
-            else:
-                if pend:
-                    dcache = self._catch_up(dcache, pend)
-                    pend = []
-                drafts, dcaches = self._model_draft(tok, dcache)
+            elif pre is not None:                         # drafted during the last verify (PEARL)
+                drafts, dcaches = pre
                 self.stats["model_rounds"] += 1
+            else:
+                drafts, dcaches = self._model_draft(tok, dcache, pend)
+                pend = []
+                self.stats["model_rounds"] += 1
+            pre = None
             k = len(drafts)
             self.stats["drafted"] += k
             ids = mx.concatenate([tok, *drafts])[None]
             lg, vcache, scans = self.verify(ids, cache)
-            g = self._ms.refined_argmax(self.target, scans[-1][0], lg[0]) if self.refine else mx.argmax(lg[0], axis=-1)
-            mx.eval(g, ids)
+            if self.cert is not None:
+                fh = scans[-1][0]
+                g, ok, _ = self.cert(fh)
+            ext = None
+            if self.pearl and dcaches is not None and last_full and len(dcaches) == k:
+                mx.async_eval(g if self.cert is not None else lg, ids)   # the verify goes first
+                with mx.stream(self.side):
+                    dh, dl, c = self.draft_step(drafts[-1], dcaches[-1])
+                    c_k = c                                              # consumed tok, d_1..d_k
+                    guess = self._dpick(dh, dl)                          # the draft's guess for the bonus
+                    t, ext_d, ext_c = guess, [], []
+                    for _ in range(self.k_max):
+                        dh, dl, c = self.draft_step(t, c)
+                        ext_c.append(c)
+                        t = self._dpick(dh, dl)
+                        ext_d.append(t)
+                mx.async_eval(guess, ext_d, [_flat(c) for c in ext_c])
+                ext = (guess, ext_d, ext_c, c_k)
+            if self.cert is not None:
+                mx.eval(g, ok, ids)
+                if not bool(np.all(np.array(ok))):       # rare: a candidate set overflowed
+                    self.stats["cert_fallback"] += 1
+                    g = self._ms.refined_argmax(self.target, fh, M._lin(fh, self.target["lm_head.weight"], self.prec))
+                    mx.eval(g)
+            else:
+                g = self._ms.refined_argmax(self.target, scans[-1][0], lg[0]) if self.refine else mx.argmax(lg[0], axis=-1)
+                mx.eval(g, ids)
             g, dd = np.array(g), np.array(ids[0, 1:])
             a = int(np.argmin(np.append(dd == g[:k], False)))
             new = [*dd[:a].tolist(), int(g[a])]
@@ -320,7 +381,7 @@ class HybridSpecDecoder:
             if a == k:
                 cache = vcache
             elif self.multistep:
-                cache = self._ms.rollback_cache(self.cfg, self.target, scans, cache, a + 1, self.prec)
+                cache = self.rollback(scans, cache, a + 1)
             else:
                 cache = cache_at(scans, a, self.prec)
             # draft bookkeeping: what the draft has consumed vs the new position
@@ -332,6 +393,14 @@ class HybridSpecDecoder:
             else:
                 pend = pend + seq
             tok = mx.array([int(g[a])])
+            last_full = dcaches is not None and a == k
+            if ext is not None:
+                self.stats["pearl_tries"] += 1
+                if a == k and int(g[a]) == int(ext[0].item()):
+                    self.stats["pearl_hits"] += 1
+                    # next round's drafts are ready; if an n-gram round comes first instead, the draft
+                    # state is "consumed everything before the bonus" (c_k), as after any round
+                    pre, dcache, pend = (ext[1], ext[2]), ext[3], []
         mx.eval(_flat(cache))
         r = Result(np.array(out[:n_new]), time.perf_counter() - t0, accepted, max(self.k_max, 1))
         return r

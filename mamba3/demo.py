@@ -51,21 +51,37 @@ class Stream:
         sys.stdout.flush()
 
 
-def greedy_stream(cfg, p, prompt: np.ndarray, n_new: int, on_tokens) -> float:
-    """The baseline: compiled fused-kernel step, pipelined (step t + 1 queued before token t is read)."""
+def greedy_stream(cfg, p, prompt: np.ndarray, n_new: int, on_tokens, cert=None) -> float:
+    """The baseline: compiled fused-kernel step, pipelined (step t + 1 queued before token t is read).
+    cert: a mamba3.certified.CertifiedHead: the step skips the lm_head and the token is the certified
+    exact argmax; when a token's candidate set overflows (`ok` False, read with the token, so no
+    extra sync), the step already queued with it is redone from the full lm_head's token."""
     fh, lg, cache = M.forward_chunked(cfg, p, mx.array(prompt)[None], prec=PREC, logits="last")
-    step = M.compile_step(cfg, p, PREC)
-    tok = refined_argmax(p, fh[:, -1], lg[:, -1])
+    step = M.compile_step(cfg, p, PREC, logits=cert is None)
+
+    def choose(fh, lg):
+        if cert is None:
+            return refined_argmax(p, fh, lg), None
+        t, ok, _ = cert(fh)
+        return t, ok
+    tok, ok, fh_tok = refined_argmax(p, fh[:, -1], lg[:, -1]), None, None
     mx.eval(tok, [st.arrays() for st in cache])
     t0 = time.perf_counter()
     for i in range(n_new):
-        if i < n_new - 1:
-            fh, lg, cache = step(tok, cache)
-            nxt = refined_argmax(p, fh, lg)
-            mx.async_eval(nxt, [st.arrays() for st in cache])
+        last = i == n_new - 1
+        if not last:
+            fh2, lg2, cache2 = step(tok, cache)
+            nxt, ok2 = choose(fh2, lg2)
+            mx.async_eval(nxt, ok2, [st.arrays() for st in cache2])
+        if ok is not None and not ok.item():           # rare: redo with the full lm_head's token
+            tok = refined_argmax(p, fh_tok, M._lin(fh_tok, p["lm_head.weight"], PREC))
+            if not last:
+                fh2, lg2, cache2 = step(tok, cache)
+                nxt, ok2 = choose(fh2, lg2)
+                mx.async_eval(nxt, ok2, [st.arrays() for st in cache2])
         on_tokens([tok.item()])
-        if i < n_new - 1:
-            tok = nxt
+        if not last:
+            tok, ok, fh_tok, cache = nxt, ok2, fh2, cache2
     return time.perf_counter() - t0
 
 

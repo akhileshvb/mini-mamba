@@ -611,3 +611,42 @@ def weight_exactness(real: dict, fake: dict) -> float:
             dq = mx.dequantize(v.wq, v.scales.astype(mx.float32), v.biases.astype(mx.float32), v.group_size, v.bits)
             worst = max(worst, float(mx.max(mx.abs(dq - fake[k]))))
     return worst
+
+
+def save_qparams(path, params: dict, meta: dict | None = None) -> None:
+    """Save a params dict with QWeights (wq / scales / biases + bits, group size and shape in
+    qmeta.json) to a directory: weights.safetensors, qmeta.json, and config.json copied from the
+    source model's directory when meta has "model"."""
+    from pathlib import Path
+    import json
+    import shutil
+    path = Path(path)
+    path.mkdir(parents=True, exist_ok=True)
+    flat, qmeta = {}, {}
+    for k, v in params.items():
+        if isinstance(v, M.QWeight):
+            flat[k + ".wq"], flat[k + ".scales"], flat[k + ".biases"] = v.wq, v.scales, v.biases
+            qmeta[k] = {"bits": v.bits, "group_size": v.group_size, "shape": list(v.shape)}
+        else:
+            flat[k] = v
+    mx.save_safetensors(str(path / "weights.safetensors"), flat)
+    (path / "qmeta.json").write_text(json.dumps({"weights": qmeta, "meta": meta or {}}, indent=1))
+    if meta and "model" in meta:
+        src = Path(f"weights/{meta['model']}-mlx/config.json")
+        if src.exists():
+            shutil.copy(src, path / "config.json")
+
+
+def load_qparams(path, cfg) -> dict:
+    """Inverse of save_qparams; the tied lm_head points at the embedding."""
+    from pathlib import Path
+    import json
+    path = Path(path)
+    flat = mx.load(str(path / "weights.safetensors"))
+    qmeta = json.loads((path / "qmeta.json").read_text())["weights"]
+    p = {k: v for k, v in flat.items() if not any(k == q + s for q in qmeta for s in (".wq", ".scales", ".biases"))}
+    for k, m in qmeta.items():
+        p[k] = M.QWeight(flat[k + ".wq"], flat[k + ".scales"], flat[k + ".biases"], m["group_size"], m["bits"], tuple(m["shape"]))
+    p["lm_head.weight"] = p[EMB]
+    mx.eval(_arrays(p))
+    return p

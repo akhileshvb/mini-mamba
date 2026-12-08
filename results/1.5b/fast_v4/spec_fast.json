@@ -1,0 +1,101 @@
+{
+  "args": {
+    "model": "siso-1.5b",
+    "w4": "None",
+    "sets": "['heldout', 'wikitext']",
+    "rows": "['hybrid bf16', 'hybrid W4 + cert']",
+    "draft_head_bits": "4",
+    "k": "3",
+    "out": "results/1.5b/fast_v4"
+  },
+  "rows": [
+    {
+      "set": "heldout",
+      "decoder": "greedy bf16",
+      "ms_per_token": 13.7275822808778,
+      "speedup": 1.0,
+      "identical": 1.0,
+      "prefix": 128.0
+    },
+    {
+      "set": "heldout",
+      "decoder": "hybrid bf16",
+      "ms_per_token": 4.91894305860814,
+      "speedup": 2.790758526235541,
+      "identical": 0.6538461538461539,
+      "prefix": 99.03846153846153,
+      "tokens_per_verify": 3.9524940617577196,
+      "ngram_rounds": 261,
+      "model_rounds": 581,
+      "cert_fallback": 0,
+      "pearl_tries": 0,
+      "pearl_hits": 0,
+      "x_code": 3.930014315219038,
+      "x_chat": 2.314068492744407,
+      "x_math": 3.015081636153333,
+      "x_structured": 2.5888916417372205,
+      "x_prose": 2.3440663590832287,
+      "x_other_language": 2.6412358375223013,
+      "x_rewrite": 3.9350935397750177
+    },
+    {
+      "set": "heldout",
+      "decoder": "hybrid W4 + cert",
+      "ms_per_token": 3.8763479318591774,
+      "speedup": 3.541370001400716,
+      "identical": 0.07692307692307693,
+      "prefix": 20.5,
+      "tokens_per_verify": 3.76045197740113,
+      "ngram_rounds": 252,
+      "model_rounds": 633,
+      "cert_fallback": 0,
+      "pearl_tries": 0,
+      "pearl_hits": 0,
+      "x_code": 4.294457864481163,
+      "x_chat": 3.2491658519752886,
+      "x_math": 3.605869691934135,
+      "x_structured": 2.989096461757848,
+      "x_prose": 3.029640436853956,
+      "x_other_language": 3.8012559635374066,
+      "x_rewrite": 5.932979135527746
+    },
+    {
+      "set": "wikitext",
+      "decoder": "greedy bf16",
+      "ms_per_token": 13.881393636438588,
+      "speedup": 1.0,
+      "identical": 1.0,
+      "prefix": 128.0
+    },
+    {
+      "set": "wikitext",
+      "decoder": "hybrid bf16",
+      "ms_per_token": 4.263629048864459,
+      "speedup": 3.255769551559756,
+      "identical": 0.625,
+      "prefix": 99.0,
+      "tokens_per_verify": 4.5612472160356345,
+      "ngram_rounds": 177,
+      "model_rounds": 272,
+      "cert_fallback": 0,
+      "pearl_tries": 0,
+      "pearl_hits": 0,
+      "x_wikitext": 3.255769551559756
+    },
+    {
+      "set": "wikitext",
+      "decoder": "hybrid W4 + cert",
+      "ms_per_token": 3.672115316135205,
+      "speedup": 3.7802172430272023,
+      "identical": 0.0,
+      "prefix": 10.375,
+      "tokens_per_verify": 4.096,
+      "ngram_rounds": 172,
+      "model_rounds": 328,
+      "cert_fallback": 0,
+      "pearl_tries": 0,
+      "pearl_hits": 0,
+      "x_wikitext": 3.7802172430272023
+    }
+  ]
+}

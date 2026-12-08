@@ -150,3 +150,29 @@ def test_hybrid_matches_greedy(model, multistep):
     ref = S.SpecDecoder(cfg, p, p, M.FP32_K).greedy(prompt, 48)
     assert np.array_equal(res.tokens, ref.tokens)
     assert dec.stats["ngram_rounds"] > 0 and dec.stats["model_rounds"] > 0
+
+
+@metal
+def test_hybrid_pearl_matches_greedy(model):
+    """PEARL-style post-verify drafting (second stream), n-gram rounds included: the target's greedy output."""
+    cfg, p = model
+    dec = S.HybridSpecDecoder(cfg, p, cfg, Q.quantize_params(p, bits=8), M.FP32_K, k_max=3, k_ngram=6,
+                              ngram_min=2, pearl=True)
+    rep = _ids(cfg, 12)
+    prompt = np.concatenate([rep, rep, rep[:6], _ids(cfg, 8, seed=3)])
+    res = dec.generate(prompt, 64)
+    ref = S.SpecDecoder(cfg, p, p, M.FP32_K).greedy(prompt, 64)
+    assert np.array_equal(res.tokens, ref.tokens)
+
+
+def test_hybrid_low_bit_draft_head_matches_greedy(model):
+    """A W4 draft lm_head with exact top-8 rescoring (draft_rows): the target's greedy output."""
+    cfg, p = model
+    dq = Q.quantize_params(p, bits=8, lm_head_bits=4)
+    dec = S.HybridSpecDecoder(cfg, p, cfg, dq, M.FP32_K, k_max=3, k_ngram=6, ngram_min=2,
+                              draft_rows=p["backbone.embedding.weight"])
+    rep = _ids(cfg, 12)
+    prompt = np.concatenate([rep, rep, rep[:6], _ids(cfg, 8, seed=3)])
+    res = dec.generate(prompt, 64)
+    ref = S.SpecDecoder(cfg, p, p, M.FP32_K).greedy(prompt, 64)
+    assert np.array_equal(res.tokens, ref.tokens)
