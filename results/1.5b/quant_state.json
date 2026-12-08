@@ -1,0 +1,30 @@
+{
+  "meta": {
+    "precision": "fp32_wrap",
+    "windows": 4,
+    "window": 4096,
+    "path": "compiled step per token (state written every token)"
+  },
+  "rows": [
+    {
+      "model": "mimo-1.5b",
+      "config": "angle state 16b on [0, 2\u03c0)",
+      "positions": 4096,
+      "mean_dnll": -3.842345904558897e-06,
+      "mean_kl": 3.931153687929359e-09,
+      "mean_kl_0_512": 2.2843435257529493e-09,
+      "mean_kl_512_2048": 3.976706445003452e-09,
+      "mean_kl_2048_4096": 4.308691660667891e-09
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "angle state 8b on [0, 2\u03c0)",
+      "positions": 4096,
+      "mean_dnll": 0.01668788312235847,
+      "mean_kl": 0.031550822010545314,
+      "mean_kl_0_512": 0.002641416011481129,
+      "mean_kl_512_2048": 0.018208330063820288,
+      "mean_kl_2048_4096": 0.04878504247035513
+    }
+  ]
+}
