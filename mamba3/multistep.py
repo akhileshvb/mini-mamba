@@ -463,14 +463,16 @@ def compile_verify(cfg, p: dict, prec, logits: bool = True):
     return fn
 
 
-def refined_argmax(p: dict, final_hidden: mx.array, logits: mx.array, top: int = 4) -> mx.array:
+def refined_argmax(p: dict, final_hidden: mx.array, logits: mx.array, top: int = 4,
+                   weight: mx.array | None = None) -> mx.array:
     """Greedy token with near-ties settled in fp32. bf16 logits near 35 are 0.25 apart, so two
     candidates often tie or flip on the last bit, and any change in summation order (a T-row verify
     matmul vs a 1-row decode matmul) can pick a different one. Rescoring the top few bf16 candidates
     as fp32 dot products (top rows of lm_head only) makes both paths pick the same token unless they
-    are truly within the hidden state's own rounding. final_hidden (..., D), logits (..., V)."""
+    are truly within the hidden state's own rounding. final_hidden (..., D), logits (..., V).
+    weight: the rows to rescore against, if not p's lm_head (e.g. bf16 rows behind a 4-bit head)."""
     cand = mx.argpartition(-logits, top - 1, axis=-1)[..., :top]                       # (..., top)
-    w = p["lm_head.weight"]
+    w = p["lm_head.weight"] if weight is None else weight
     rows = w.rows(cand.reshape(-1)) if isinstance(w, M.QWeight) else w[cand.reshape(-1)]
     rows = rows.astype(mx.float32).reshape(*cand.shape, -1)                             # (..., top, D)
     exact = (rows * final_hidden.astype(mx.float32)[..., None, :]).sum(-1)

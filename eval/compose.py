@@ -38,6 +38,7 @@ latency    One sequence: prefill of the documents against the append chain from 
 from __future__ import annotations
 
 import argparse
+import functools
 import glob
 import time
 from pathlib import Path
@@ -54,6 +55,8 @@ PREC = M.NATIVE_BF16_K
 F32 = mx.float32
 LD, PROBE, SCORE, UNSEEN = 512, 96, 160, 256
 DOC0, DECAY0, PRE0, OTHER0 = 4096, 200_000, 250_000, 268_000      # token offsets into WikiText-103 test
+PREAMBLE = 1024                                                    # tokens before the documents
+PREFIXES = (1, 64, 256, 512, 1024, 2048, 4096)                     # decay study: tokens before a document
 CODE_DOCS = 100_000                                                # source tokens used for documents
 
 
@@ -66,14 +69,10 @@ def wiki(start: int, n: int, length: int, bos: bool = False) -> np.ndarray:
     return np.concatenate([np.full((n, 1), BOS, np.int32), w], 1).astype(np.int32) if bos else w.astype(np.int32)
 
 
-_code = []
-
-
+@functools.lru_cache(maxsize=1)
 def code_ids() -> np.ndarray:
-    if not _code:
-        src = "\n".join(Path(f).read_text() for f in sorted(glob.glob("mamba3/*.py") + glob.glob("eval/*.py")))
-        _code.append(np.array(tokenizer()(src, add_special_tokens=False).input_ids, np.int32))
-    return _code[0]
+    src = "\n".join(Path(f).read_text() for f in sorted(glob.glob("mamba3/*.py") + glob.glob("eval/*.py")))
+    return np.array(tokenizer()(src, add_special_tokens=False).input_ids, np.int32)
 
 
 def code(n: int, length: int) -> np.ndarray:
@@ -99,22 +98,25 @@ def run(cfg, p, ids, cache=None) -> M.Cache:
     return c
 
 
+def run_bos(cfg, p, nb: int) -> M.Cache:
+    return run(cfg, p, np.full((nb, 1), BOS, np.int32))
+
+
 def decay_study(cfg, p, nb: int = 6) -> list[dict]:
     docs = wiki(DOC0, nb, LD)
-    lens = (1, 64, 256, 512, 1024, 2048, 4096)
     ld = {}
-    for P in lens:
+    for P in PREFIXES:
         for v in (0, 1):
-            pre = wiki(DECAY0 + v * nb * 4096, nb, P, bos=True)
+            pre = wiki(DECAY0 + v * nb * PREFIXES[-1], nb, P, bos=True)
             seg, _ = C.segment(cfg, p, docs, run(cfg, p, pre) if P > 1 else run_bos(cfg, p, nb), PREC)
             ld[P, v] = np.stack([np.array(x) for x in seg.logdec], 1)          # (nb, L, H)
     blank = np.stack([np.array(x) for x in C.segment(cfg, p, docs, None, PREC)[0].logdec], 1)
-    ref = ld[lens[-1], 0]
+    ref = ld[PREFIXES[-1], 0]
     slow = ref > np.log(0.05)
     rows = []
-    print(f"  {slow.mean():.3f} of (document, layer, head) keep > 5% of the earlier state across {LD} tokens (after a 4096-token prefix)")
-    print("  surviving fraction of the earlier state, relative to that after a 4096-token prefix (median [10%, 90%] over those heads)")
-    for tag, x, other in [("blank state", blank, None)] + [(f"{P}-token prefix" if P > 1 else "BOS", ld[P, 0], ld[P, 1]) for P in lens]:
+    print(f"  {slow.mean():.3f} of (document, layer, head) keep > 5% of the earlier state across {LD} tokens (after a {PREFIXES[-1]}-token prefix)")
+    print(f"  surviving fraction of the earlier state, relative to that after a {PREFIXES[-1]}-token prefix (median [10%, 90%] over those heads)")
+    for tag, x, other in [("blank state", blank, None)] + [(f"{P}-token prefix" if P > 1 else "BOS", ld[P, 0], ld[P, 1]) for P in PREFIXES]:
         r = np.exp(x[slow] - ref[slow])
         row = {"prefix": tag, "survive_ratio_median": float(np.median(r)), "survive_ratio_p10": float(np.quantile(r, .1)),
                "survive_ratio_p90": float(np.quantile(r, .9)), "logdec_ratio_median": float(np.median(x[slow] / ref[slow]))}
@@ -128,10 +130,6 @@ def decay_study(cfg, p, nb: int = 6) -> list[dict]:
     return rows
 
 
-def run_bos(cfg, p, nb: int) -> M.Cache:
-    return run(cfg, p, np.full((nb, 1), BOS, np.int32))
-
-
 def chain(cfg, p, base: M.Cache, segs: list[C.Segment]) -> M.Cache:
     c = base
     for s in segs:
@@ -142,7 +140,7 @@ def chain(cfg, p, base: M.Cache, segs: list[C.Segment]) -> M.Cache:
 
 def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray, gain: np.ndarray, full: bool,
             G: np.ndarray, other_pre) -> list[dict]:
-    """docs: (NB, ND, LD); unseen: (NB, UNSEEN + 1); G: (NB, 1024) the context's preamble; other_pre(LG): a
+    """docs: (NB, ND, LD); unseen: (NB, UNSEEN + 1); G: (NB, PREAMBLE) the context's preamble; other_pre(LG): a
     different preamble text of LG tokens."""
     NB, ND, _ = docs.shape
     E = p["lm_head.weight"].astype(F32)
@@ -168,6 +166,8 @@ def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray,
     tg_u = mx.array(unseen[:, 1:])
     lp_true = logp(true, unseen[:, :-1])
 
+    rows: list[dict] = []
+
     def score(method, cache, **extra):
         r = [recall(cache, d) for d in D]
         lp = logp(cache, unseen[:, :-1])
@@ -180,7 +180,6 @@ def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray,
         rows.append(row)
         return row
 
-    rows: list[dict] = []
     t = score("true (run the model)", true)
     none = score("preamble only", cG)
     last = run(cfg, p, D[-1], cG)
@@ -200,7 +199,7 @@ def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray,
     score("warm segment", chain(cfg, p, cG, warm))
     score("blank segment (published composition)", chain(cfg, p, cG, [C.segment(cfg, p, d, None, PREC)[0] for d in D]))
     score("BOS segment", chain(cfg, p, cG, [C.segment(cfg, p, d, run_bos(cfg, p, NB), PREC)[0] for d in D]))
-    for LG in ((64, 256, 1024, 2048) if full else (1024,)):
+    for LG in ((64, 256, PREAMBLE, 2048) if full else (PREAMBLE,)):
         other = run(cfg, p, other_pre(LG))
         score(f"warm segment, other preamble text ({LG} tokens)", chain(cfg, p, cG, [C.segment(cfg, p, d, other, PREC)[0] for d in D]))
     if full:                                                  # segments through the codec, one sequence at a time
@@ -215,7 +214,7 @@ def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray,
             cat = tuple(M.LayerState(*(mx.concatenate([c[i].arrays()[j] for c in caches]) for j in range(4))) for i in range(cfg.n_layer))
             score(f"warm segment, stored with the codec (theta={theta:g})", cat, mb_per_document=nbytes / NB / ND / 1e6)
     gap = none["recall_nll_earlier"] - t["recall_nll_earlier"]
-    print(f"[{model} / {scen}] preamble 1024 + {ND} documents x {LD} tokens, {NB} contexts")
+    print(f"[{model} / {scen}] preamble {PREAMBLE} + {ND} documents x {LD} tokens, {NB} contexts")
     for r in rows:
         r["earlier_kept"] = (none["recall_nll_earlier"] - r["recall_nll_earlier"]) / gap
         mb = f"  {r['mb_per_document']:.2f} MB/doc" if "mb_per_document" in r else ""
@@ -226,7 +225,7 @@ def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray,
 
 def latency(cfg, p, model: str, gain: np.ndarray) -> list[dict]:
     rows = []
-    G = wiki(PRE0, 1, 1024, bos=True)
+    G = wiki(PRE0, 1, PREAMBLE, bos=True)
     cG = run(cfg, p, G)
 
     def med(fn, n=5):
@@ -268,7 +267,7 @@ def main():
     for model in args.models:
         cfg, p = M.load_model(f"weights/{model}-mlx", prec=PREC)
         gain = model_gain(cfg, p, model, Path("results"))
-        res = {"meta": {"model": model, "prec": PREC.name, "document_tokens": LD, "preamble_tokens": 1024,
+        res = {"meta": {"model": model, "prec": PREC.name, "document_tokens": LD, "preamble_tokens": PREAMBLE,
                         "recall": f"tokens {PROBE}..{PROBE + SCORE} of a document after re-reading its first {PROBE}",
                         "unseen": f"{UNSEEN} tokens of new text right after the context"}}
         if "decay" in args.parts:
@@ -276,7 +275,7 @@ def main():
             res["decay"] = decay_study(cfg, p)
         if "quality" in args.parts:
             NB, q = args.contexts, []
-            wiki_G, wiki_other = wiki(PRE0, NB, 1024, bos=True), lambda LG: wiki(OTHER0, NB, LG, bos=True)
+            wiki_G, wiki_other = wiki(PRE0, NB, PREAMBLE, bos=True), lambda LG: wiki(OTHER0, NB, LG, bos=True)
             for ND in (2, 4, 8):
                 if f"wiki{ND}" in args.scenarios:
                     w = wiki(DOC0, NB * (ND + 1), LD).reshape(NB, ND + 1, LD)
@@ -284,7 +283,7 @@ def main():
             w = code(NB * 5, LD).reshape(NB, 5, LD)
             if "code" in args.scenarios:                      # python documents after a python preamble
                 q += quality(cfg, p, model, "code", w[:, :4], w[:, 4, :UNSEEN + 1], gain, False,
-                             code_pre(0, NB, 1024), lambda LG: code_pre(NB * 1024, NB, LG))
+                             code_pre(0, NB, PREAMBLE), lambda LG: code_pre(NB * PREAMBLE, NB, LG))
             if "code-after-wiki" in args.scenarios:           # python documents after the WikiText preamble
                 q += quality(cfg, p, model, "code after a wiki preamble", w[:, :4], w[:, 4, :UNSEEN + 1], gain, False, wiki_G, wiki_other)
             res["quality"] = q

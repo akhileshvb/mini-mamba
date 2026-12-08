@@ -25,7 +25,7 @@ The codec is transform coding per head:
      code safe for exact recall: without it (gamma = 0) a copy task breaks at the same size.
   3. Columns are rounded to b_j-bit signed integers against a per-column scale (a power of 2^(1/8),
      one byte), and bit-packed. Since s_j is sorted, b_j is non-increasing in j, so a head's
-     allocation is seven counts.
+     allocation is hi - lo + 1 counts (how many components get each bit width).
 
 The small fields of the state go along: the pending trapezoid write (previous k and x, one rank-1
 term per head) as 8-bit integers with a scale per head, and the rotation angle wrapped to [0, 2 pi)
@@ -51,6 +51,7 @@ import numpy as np
 from mamba3 import model as M
 
 MAGIC = b"M3SC1"
+HEADER = struct.Struct("<BI")              # zlib on/off, length of the JSON header
 TWO_PI = 2 * math.pi
 _DTYPES = {"float32": mx.float32, "bfloat16": mx.bfloat16, "float16": mx.float16}
 
@@ -75,7 +76,7 @@ def _unpack(buf: memoryview, n: int, bits: int) -> np.ndarray:
         return np.frombuffer(buf, np.uint8, n).astype(np.int32)
     if bits == 16:
         return np.frombuffer(buf, "<u2", n).astype(np.int32)
-    b = np.unpackbits(np.frombuffer(buf, np.uint8, -(-n * bits // 8)), bitorder="little")[:n * bits]
+    b = np.unpackbits(np.frombuffer(buf, np.uint8, _nbytes(n, bits)), bitorder="little")[:n * bits]
     return (b.reshape(n, bits).astype(np.int32) << np.arange(bits, dtype=np.int32)).sum(-1)
 
 
@@ -113,11 +114,11 @@ def _encode_ssm(h: np.ndarray, gain: np.ndarray, theta: float, gamma: float, lo:
         hh, jj = np.nonzero(bits == b)                     # head order, then component order
         if not len(hh):
             continue
-        n = 2 ** (b - 1) - 1
+        qmax = 2 ** (b - 1) - 1
         for F in (A, B):
             cols = F[hh, :, jj]                            # (n_cols, P or N)
             code = _scale_code(np.abs(cols).max(-1))
-            q = np.clip(np.round(cols / 2.0 ** (code[:, None] / 8.0) * n), -n, n).astype(np.int64) + n
+            q = np.clip(np.round(cols / 2.0 ** (code[:, None] / 8.0) * qmax), -qmax, qmax).astype(np.int64) + qmax
             parts += [code.tobytes(), _pack(q, b)]
     return b"".join(parts), bits
 
@@ -135,30 +136,30 @@ def _decode_ssm(buf: memoryview, pos: int, H: int, P: int, N: int, lo: int, hi: 
         if not len(hh):
             continue
         jj = np.concatenate([np.arange(start[h, i], start[h, i + 1]) for h in range(H)])
-        n = 2 ** (b - 1) - 1
+        qmax = 2 ** (b - 1) - 1
         for F, width in ((A, P), (B, N)):
             code = np.frombuffer(buf, np.int8, len(hh), pos).astype(np.float32)
             pos += len(hh)
-            q = _unpack(buf[pos:], len(hh) * width, b).reshape(len(hh), width) - n
+            q = _unpack(buf[pos:], len(hh) * width, b).reshape(len(hh), width) - qmax
             pos += _nbytes(len(hh) * width, b)
-            F[hh, :, jj] = q.astype(np.float32) / n * 2.0 ** (code[:, None] / 8.0)
+            F[hh, :, jj] = q.astype(np.float32) / qmax * 2.0 ** (code[:, None] / 8.0)
     return A @ np.swapaxes(B, 1, 2), pos
 
 
 def _encode_aux(x: np.ndarray, bits: int) -> bytes:
-    """x: (rows, n): `bits`-bit signed integers with an fp32 absmax scale per row."""
-    n = 2 ** (bits - 1) - 1
+    """x: (rows, cols): `bits`-bit signed integers with an fp32 absmax scale per row."""
+    qmax = 2 ** (bits - 1) - 1
     s = np.abs(x).max(-1).astype(np.float32)
-    q = np.round(x / np.where(s > 0, s, 1.0)[:, None] * n).astype(np.int64) + n
+    q = np.round(x / np.where(s > 0, s, 1.0)[:, None] * qmax).astype(np.int64) + qmax
     return s.tobytes() + _pack(q, bits)
 
 
-def _decode_aux(buf: memoryview, pos: int, rows: int, n_: int, bits: int) -> tuple[np.ndarray, int]:
-    n = 2 ** (bits - 1) - 1
+def _decode_aux(buf: memoryview, pos: int, rows: int, cols: int, bits: int) -> tuple[np.ndarray, int]:
+    qmax = 2 ** (bits - 1) - 1
     s = np.frombuffer(buf, np.float32, rows, pos)
     pos += 4 * rows
-    q = _unpack(buf[pos:], rows * n_, bits).reshape(rows, n_) - n
-    return q.astype(np.float32) / n * s[:, None], pos + _nbytes(rows * n_, bits)
+    q = _unpack(buf[pos:], rows * cols, bits).reshape(rows, cols) - qmax
+    return q.astype(np.float32) / qmax * s[:, None], pos + _nbytes(rows * cols, bits)
 
 
 def encode(cache: M.Cache, gain: np.ndarray, theta: float = 3e-3, gamma: float = 1.0, lo: int = 2, hi: int = 8,
@@ -188,15 +189,15 @@ def encode(cache: M.Cache, gain: np.ndarray, theta: float = 3e-3, gamma: float =
     if stats is not None:
         stats.update(rank=np.stack(rank), raw_bytes=len(body), **sizes)
     hj = json.dumps(head).encode()
-    return MAGIC + struct.pack("<BI", int(compress), len(hj)) + hj + (zlib.compress(body, 6) if compress else body)
+    return MAGIC + HEADER.pack(int(compress), len(hj)) + hj + (zlib.compress(body, 6) if compress else body)
 
 
 def decode(blob: bytes) -> M.Cache:
     """The Cache (batch 1) a blob from `encode` holds, with the original dtypes."""
     if blob[:len(MAGIC)] != MAGIC:
         raise ValueError("not a state checkpoint")
-    compressed, n = struct.unpack_from("<BI", blob, len(MAGIC))
-    o = len(MAGIC) + 5
+    compressed, n = HEADER.unpack_from(blob, len(MAGIC))
+    o = len(MAGIC) + HEADER.size
     hd = json.loads(blob[o:o + n])
     body = blob[o + n:]
     buf = memoryview(zlib.decompress(body) if compressed else body)

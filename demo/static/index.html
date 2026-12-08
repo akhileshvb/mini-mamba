@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mamba-3 1.5B: naive vs optimized</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --ink: #1d232b; --muted: #66707c; --line: #e2e5ea;
+    --naive: #8a5a00; --naive-bg: #fff6e6; --fast: #0b6bcb; --fast-bg: #eaf3fd;
+    --ngram: #1b7f3b; --draft: #7a3fbf; --good: #1b7f3b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 22px 32px 6px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin-top: 4px; max-width: 1100px; }
+  main { padding: 10px 32px 40px; max-width: 1500px; }
+  .tabs { display: flex; gap: 6px; margin: 14px 0; }
+  .tab { border: 1px solid var(--line); background: var(--card); padding: 7px 16px; border-radius: 8px;
+         cursor: pointer; font: inherit; color: var(--muted); }
+  .tab.on { color: var(--ink); border-color: var(--ink); font-weight: 600; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  textarea { width: 100%; font: 15px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 10px 12px;
+             border: 1px solid var(--line); border-radius: 8px; resize: vertical; color: var(--ink); background: #fcfcfd; }
+  .row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .chip { border: 1px solid var(--line); background: #fafbfc; border-radius: 999px; padding: 3px 11px;
+          font-size: 13px; cursor: pointer; color: var(--ink); max-width: 420px; white-space: nowrap;
+          overflow: hidden; text-overflow: ellipsis; }
+  .chip:hover { border-color: var(--muted); }
+  button.primary { background: var(--ink); color: #fff; border: 0; border-radius: 8px; padding: 9px 22px;
+                   font: inherit; font-weight: 600; cursor: pointer; }
+  button.secondary { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+                     padding: 8px 16px; font: inherit; cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  label { color: var(--muted); font-size: 14px; display: flex; align-items: center; gap: 6px; }
+  select, input[type=number] { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; display: flex;
+           flex-direction: column; min-height: 380px; overflow: hidden; }
+  .panel h2 { margin: 0; font-size: 16px; }
+  .panel .head { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .panel.naive .head { background: var(--naive-bg); }
+  .panel.fast .head { background: var(--fast-bg); }
+  .panel.naive h2 { color: var(--naive); }
+  .panel.fast h2 { color: var(--fast); }
+  .what { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .stats { display: flex; gap: 22px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .stat b { display: block; font-size: 22px; line-height: 1.1; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .out { padding: 14px 16px; white-space: pre-wrap; word-wrap: break-word; flex: 1; overflow-y: auto; max-height: 460px;
+         font: 15px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .out .prompt { color: var(--muted); }
+  .out .ngram { color: var(--ngram); }
+  .out .draft { color: var(--draft); }
+  .plain .out .ngram, .plain .out .draft { color: inherit; }
+  .bar { height: 4px; background: var(--line); }
+  .bar div { height: 100%; width: 0; background: var(--naive); transition: width 0.1s; }
+  .status { color: var(--muted); font-size: 13px; padding: 0 16px 10px; min-height: 22px; }
+  .summary { margin-top: 16px; display: none; }
+  .summary .big { font-size: 28px; font-weight: 700; color: var(--good); }
+  .summary .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin-top: 8px; }
+  .summary .grid div { color: var(--muted); font-size: 14px; }
+  .summary .grid b { color: var(--ink); display: block; font-size: 18px; }
+  .legend { font-size: 13px; color: var(--muted); }
+  .legend i { font-style: normal; font-weight: 600; }
+  .note { color: var(--muted); font-size: 13px; margin-top: 10px; }
+  .docstats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-top: 12px; }
+  .docstats div { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--muted); font-size: 13px; }
+  .docstats b { display: block; color: var(--ink); font-size: 20px; }
+  .error { color: #b3261e; margin-top: 8px; min-height: 20px; }
+  details summary { cursor: pointer; color: var(--muted); }
+  .hidden { display: none !important; }
+  @media (max-width: 900px) { .panels { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mamba-3 1.5B on a MacBook: naive vs optimized</h1>
+  <div class="sub">Same model, same prompt, greedy decoding. <b>Left:</b> a plain implementation (fp32, one operation
+    at a time, one token per forward pass). <b>Right:</b> this project's optimizations: fused Metal kernels,
+    4-bit weights, an exact certified output layer, and speculative decoding with a small Mamba-3 drafter.</div>
+</header>
+<main>
+  <div class="tabs">
+    <button class="tab on" data-tab="generate">Generate</button>
+    <button class="tab" data-tab="document">Long document</button>
+  </div>
+
+  <!-- generate -->
+  <section id="tab-generate" class="card">
+    <textarea id="prompt" rows="3" placeholder="Type anything (the model continues your text)"></textarea>
+    <div class="chips" id="examples"></div>
+  </section>
+
+  <!-- long document -->
+  <section id="tab-document" class="card hidden">
+    <div class="row" style="margin-top:0">
+      <label>Document <select id="docpick"></select></label>
+      <label class="secondary-file">or a .txt file <input type="file" id="docfile" accept=".txt,text/plain"></label>
+    </div>
+    <textarea id="doctext" rows="6" style="margin-top:10px" placeholder="Pick a sample, choose a file, or paste any long text here"></textarea>
+    <div class="row">
+      <button class="primary" id="readdoc">Read document</button>
+      <button class="secondary" id="naiveread" disabled>Also read it with the naive model</button>
+      <span class="status" id="docstatus" style="padding:0"></span>
+    </div>
+    <div class="bar hidden" id="docbar"><div></div></div>
+    <div class="docstats hidden" id="docstats"></div>
+    <div id="askbox" class="hidden" style="margin-top:14px">
+      <textarea id="question" rows="2" placeholder="Continue the document, e.g. a question and 'Answer:'"></textarea>
+      <div class="chips" id="suggestions"></div>
+    </div>
+  </section>
+
+  <div class="row">
+    <button class="primary" id="run">Run</button>
+    <button class="secondary" id="stop" disabled>Stop</button>
+    <label>New tokens <input type="number" id="ntok" value="200" min="1" max="1000" step="10" style="width:80px"></label>
+    <label>Run <select id="systems">
+      <option value="both">both</option><option value="fast">optimized only</option><option value="naive">naive only</option>
+    </select></label>
+    <label><input type="checkbox" id="stopnl"> stop at end of line</label>
+    <label><input type="checkbox" id="colors" checked> colour tokens by who proposed them</label>
+  </div>
+  <div class="error" id="error"></div>
+
+  <div class="panels">
+    <div class="panel naive">
+      <div class="head">
+        <h2>Naive baseline</h2>
+        <div class="what">fp32, op by op, no custom kernels, no compilation, one token per pass</div>
+        <div class="stats">
+          <div class="stat"><b id="naive-tps">–</b><span>tokens / s</span></div>
+          <div class="stat"><b id="naive-n">0</b><span>tokens</span></div>
+          <div class="stat"><b id="naive-time">–</b><span>time</span></div>
+        </div>
+      </div>
+      <div class="bar" id="naive-bar"><div></div></div>
+      <div class="out" id="naive-out"></div>
+      <div class="status" id="naive-status"></div>
+    </div>
+    <div class="panel fast" id="fast-panel">
+      <div class="head">
+        <h2>Optimized (this project)</h2>
+        <div class="what">fused kernels · 4-bit weights · certified exact argmax · speculative decoding</div>
+        <div class="stats">
+          <div class="stat"><b id="fast-tps">–</b><span>tokens / s</span></div>
+          <div class="stat"><b id="fast-n">0</b><span>tokens</span></div>
+          <div class="stat"><b id="fast-time">–</b><span>time</span></div>
+          <div class="stat"><b id="fast-pass">–</b><span>tokens per 1.5B pass</span></div>
+        </div>
+      </div>
+      <div class="bar"><div></div></div>
+      <div class="out" id="fast-out"></div>
+      <div class="status" id="fast-status"></div>
+    </div>
+  </div>
+  <div class="legend" style="margin-top:8px">Colours on the right:
+    <i style="color:var(--ngram)">green</i> copied from earlier text by n-gram lookup ·
+    <i style="color:var(--draft)">purple</i> drafted by the 187M Mamba-3 ·
+    black: the 1.5B's own token. Every token is checked by the 1.5B.</div>
+
+  <div class="card summary" id="summary">
+    <div class="big" id="speedup"></div>
+    <div class="grid" id="summarygrid"></div>
+    <div class="note">The two runs share one GPU, so they run one after the other: the optimized run is
+      measured first and then replayed on the same clock as the live naive run. Perplexity is how
+      the naive fp32 model scores each output (lower = text it finds more likely); it says how close the
+      optimized text is in quality, not whether it is true.</div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let info = null, mode = "generate", docName = null, replayTimers = [], running = false;
+
+// ---------- setup ----------
+fetch("/api/info").then(r => r.json()).then(i => {
+  info = i;
+  for (const ex of i.examples) chip($("examples"), ex, () => { $("prompt").value = ex; });
+  for (const d of i.documents) $("docpick").add(new Option(d.title, d.name));
+  $("docpick").add(new Option("(your own text)", ""));
+  pickDocument();
+});
+function chip(parent, text, onclick) {
+  const c = document.createElement("button");
+  c.className = "chip"; c.textContent = text.trim().replace(/\n+/g, " ⏎ "); c.title = text; c.onclick = onclick;
+  parent.appendChild(c);
+}
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("on", x === t));
+  mode = t.dataset.tab;
+  $("tab-generate").classList.toggle("hidden", mode !== "generate");
+  $("tab-document").classList.toggle("hidden", mode !== "document");
+});
+$("colors").onchange = () => $("fast-panel").classList.toggle("plain", !$("colors").checked);
+
+// ---------- long document ----------
+function pickDocument() {
+  const d = info.documents.find(x => x.name === $("docpick").value);
+  $("doctext").value = d ? d.text : "";
+}
+$("docpick").onchange = pickDocument;
+$("docfile").onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  $("doctext").value = await f.text(); $("docpick").value = "";
+};
+$("doctext").oninput = () => { $("docpick").value = ""; };
+$("readdoc").onclick = async () => {
+  const name = $("docpick").value || "pasted";
+  setError(""); $("docstatus").textContent = "reading with the optimized model…"; $("readdoc").disabled = true;
+  try {
+    await stream("/api/document", {name, text: $("doctext").value}, ev => {
+      if (ev.type !== "document") return;
+      docName = ev.name; showDoc(ev);
+      $("askbox").classList.remove("hidden"); $("naiveread").disabled = false;
+      const sample = info.documents.find(x => x.name === name);
+      const sugg = sample ? sample.suggestions : [info.default_suggestion];
+      $("suggestions").innerHTML = "";
+      for (const s of sugg) chip($("suggestions"), s, () => { $("question").value = s; });
+      $("question").value = sugg[0];
+    });
+  } catch (err) { setError(err.message); }
+  $("docstatus").textContent = ""; $("readdoc").disabled = false;
+};
+function showDoc(d) {
+  const naive = `${d.naive_read_estimated ? "≈ " : ""}${fmtTime(d.naive_read_s)}` +
+    (d.naive_read_estimated ? ` <span>(estimated at ${d.naive_ms_per_token.toFixed(0)} ms per token)</span>` : "");
+  $("docstats").innerHTML = `
+    <div><b>${d.tokens.toLocaleString()}</b>tokens</div>
+    <div><b>${fmtTime(d.fast_read_s)}</b>optimized reading (chunked scan kernels)</div>
+    <div><b>${naive}</b>naive reading (one token at a time)</div>
+    <div><b>${d.state_mb.toFixed(1)} MB</b>model state after the document (fixed size, any length)</div>
+    <div><b>${d.checkpoint_mb.toFixed(2)} MB</b>saved checkpoint of that state (${(d.state_mb / d.checkpoint_mb).toFixed(0)}× smaller); every question starts from it</div>`;
+  $("docstats").classList.remove("hidden");
+}
+$("naiveread").onclick = async () => {
+  setError(""); $("naiveread").disabled = true; $("readdoc").disabled = true; $("stop").disabled = false;
+  $("docbar").classList.remove("hidden"); running = true;
+  try {
+    await stream("/api/naive_read", {name: docName}, ev => {
+      if (ev.type === "cancelled") $("docstatus").textContent = "stopped";
+      if (ev.type === "progress") {
+        $("docbar").firstElementChild.style.width = (100 * ev.read / ev.total) + "%";
+        $("docstatus").textContent = `naive model reading: ${ev.read} / ${ev.total} tokens, ${fmtTime(ev.t)} ` +
+          `(Stop to estimate the rest)`;
+      } else if (ev.type === "document") showDoc(ev);
+    });
+  } catch (err) { setError(err.message); }
+  $("docbar").classList.add("hidden"); $("docstatus").textContent = "";
+  $("readdoc").disabled = false; $("stop").disabled = true; running = false;
+};
+
+// ---------- generation ----------
+$("run").onclick = run;
+$("prompt").onkeydown = $("question").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) run(); };
+$("stop").onclick = () => fetch("/api/stop", {method: "POST"});
+
+async function run() {
+  if (running) return;
+  if (mode === "document" && !docName) { setError("Read a document first."); return; }
+  const prompt = mode === "document" ? $("question").value : $("prompt").value;
+  const sys = $("systems").value === "both" ? ["fast", "naive"] : [$("systems").value];
+  reset(prompt);
+  running = true; $("run").disabled = true; $("stop").disabled = false;
+  const fastEvents = [], done = {};
+  let quality = null, naiveStarted = false;
+  try {
+    await stream("/api/generate", {prompt, max_tokens: +$("ntok").value, stop_newline: $("stopnl").checked,
+                                   systems: sys, document: mode === "document" ? docName : null}, ev => {
+      if (ev.type === "begin") $(ev.system + "-status").textContent = ev.system === "fast" && sys.length > 1
+          ? "measuring… (shown on the naive run's clock)" : "running…";
+      if (ev.type === "cancelled") {
+        if (!naiveStarted) replay(fastEvents, performance.now());
+        for (const s of sys) if (!done[s]) $(s + "-status").textContent = "stopped";
+        return;
+      }
+      if (ev.system === "fast" && (ev.type === "tokens" || ev.type === "done")) {
+        fastEvents.push(ev);                       // shown later, on the naive run's clock
+        if (ev.type === "done") done.fast = ev;
+        if (ev.type === "done" && sys.length === 1) replay(fastEvents, performance.now());
+        return;
+      }
+      if (ev.type === "begin" && ev.system === "naive") {
+        naiveStarted = true;
+        replay(fastEvents, performance.now());   // the optimized run, on the naive run's clock
+      }
+      if (ev.system === "naive") naiveEvent(ev, done);
+      if (ev.type === "quality") quality = ev;
+    });
+  } catch (err) { setError(err.message); }
+  // the replay may still be running: wait for it before the summary
+  const waitReplay = () => replayTimers.length ? setTimeout(waitReplay, 100) : summarize(done, quality, sys);
+  waitReplay();
+}
+
+function replay(events, start) {
+  // show the optimized run at its measured times, on a clock that started at `start`
+  for (const ev of events) {
+    const id = setTimeout(() => {
+      replayTimers = replayTimers.filter(x => x !== id);
+      fastEvent(ev);
+    }, Math.max(0, ev.t * 1000 - (performance.now() - start)));
+    replayTimers.push(id);
+  }
+}
+
+const live = {fast: {n: 0, t0: null}, naive: {n: 0, t0: null}};
+function liveRate(s, ev) {
+  // tokens per second since the first generated token (prompt reading excluded)
+  const L = live[s];
+  if (L.t0 === null) L.t0 = ev.t;
+  L.n += ev.n;
+  if (ev.t - L.t0 > 0.05) $(s + "-tps").textContent = ((L.n - 1) / (ev.t - L.t0)).toFixed(0);
+  $(s + "-n").textContent = L.n; $(s + "-time").textContent = fmtTime(ev.t);
+}
+function fastEvent(ev) {
+  if (ev.type === "tokens") {
+    append("fast-out", ev.text, ev.source);
+    liveRate("fast", ev);
+    $("fast-status").textContent = "";
+  } else if (ev.type === "done") {
+    $("fast-tps").textContent = ev.tok_per_s.toFixed(0); $("fast-n").textContent = ev.tokens;
+    $("fast-time").textContent = fmtTime(ev.total_s);
+    $("fast-pass").textContent = ev.tokens_per_pass ? ev.tokens_per_pass.toFixed(1) : "–";
+    $("fast-status").textContent = `prompt read in ${fmtTime(ev.read_s)}, ${ev.tokens} tokens in ${fmtTime(ev.gen_s)}`;
+  }
+}
+function naiveEvent(ev, done) {
+  if (ev.type === "progress") {
+    $("naive-bar").firstElementChild.style.width = (100 * ev.read / ev.total) + "%";
+    $("naive-status").textContent = `reading the prompt: ${ev.read} / ${ev.total} tokens`;
+    $("naive-time").textContent = fmtTime(ev.t);
+  } else if (ev.type === "tokens") {
+    append("naive-out", ev.text, "target");
+    liveRate("naive", ev);
+    $("naive-status").textContent = "";
+  } else if (ev.type === "done") {
+    done.naive = ev;
+    $("naive-tps").textContent = ev.tok_per_s.toFixed(0); $("naive-n").textContent = ev.tokens;
+    $("naive-time").textContent = fmtTime(ev.total_s);
+    $("naive-status").textContent = `prompt read in ${fmtTime(ev.read_s)}, ${ev.tokens} tokens in ${fmtTime(ev.gen_s)}`;
+  }
+}
+
+function summarize(done, q, sys) {
+  running = false; $("run").disabled = false; $("stop").disabled = true;
+  if (!(done.fast && done.naive)) return;
+  const x = done.naive.gen_s / done.naive.tokens / (done.fast.gen_s / done.fast.tokens);
+  const total = done.naive.total_s / done.fast.total_s;
+  $("speedup").textContent = `${x.toFixed(1)}× faster generation`;
+  const cells = [
+    [`${done.naive.tok_per_s.toFixed(0)} → ${done.fast.tok_per_s.toFixed(0)} tokens/s`, "generation speed, naive → optimized"],
+    [`${fmtTime(done.naive.total_s)} → ${fmtTime(done.fast.total_s)}`, `whole request including reading the prompt (${total.toFixed(1)}×)`],
+  ];
+  if (q) {
+    if (q.naive_perplexity && q.fast_perplexity)
+      cells.push([`${q.naive_perplexity.toFixed(2)} vs ${q.fast_perplexity.toFixed(2)}`, "perplexity under the fp32 model: naive text vs optimized text"]);
+    if (q.identical_tokens != null)
+      cells.push([`${q.identical_tokens} tokens`, "identical before the outputs first differ (4-bit weights change near-tied choices)"]);
+  }
+  $("summarygrid").innerHTML = cells.map(([b, s]) => `<div><b>${b}</b>${s}</div>`).join("");
+  $("summary").style.display = "block";
+}
+
+// ---------- helpers ----------
+function reset(prompt) {
+  replayTimers.forEach(clearTimeout); replayTimers = [];
+  for (const s of ["fast", "naive"]) {
+    $(s + "-out").innerHTML = ""; append(s + "-out", mode === "document" ? "… " + prompt.replace(/^\n+/, "") : prompt, "prompt");
+    $(s + "-tps").textContent = "–"; $(s + "-n").textContent = "0"; $(s + "-time").textContent = "–"; $(s + "-status").textContent = "";
+    live[s] = {n: 0, t0: null};
+  }
+  $("fast-pass").textContent = "–";
+  $("naive-bar").firstElementChild.style.width = "0";
+  $("summary").style.display = "none"; setError("");
+}
+function append(id, text, cls) {
+  if (!text) return;
+  const el = $(id), span = document.createElement("span");
+  span.className = cls; span.textContent = text; el.appendChild(span);
+  el.scrollTop = el.scrollHeight;
+}
+function fmtTime(s) { return s < 1 ? `${(s * 1000).toFixed(0)} ms` : s < 120 ? `${s.toFixed(1)} s` : `${(s / 60).toFixed(1)} min`; }
+function setError(m) { $("error").textContent = m; }
+async function stream(url, body, onEvent) {
+  const r = await fetch(url, {method: "POST", body: JSON.stringify(body)});
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || r.statusText); }
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, {stream: true});
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line) continue;
+      const ev = JSON.parse(line);
+      if (ev.type === "error") setError(ev.message); else onEvent(ev); }
+  }
+}
+</script>
+</body>
+</html>

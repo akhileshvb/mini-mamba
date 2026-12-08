@@ -153,16 +153,18 @@ def test_hybrid_matches_greedy(model, multistep):
 
 
 @metal
-def test_hybrid_pearl_matches_greedy(model):
-    """PEARL-style post-verify drafting (second stream), n-gram rounds included: the target's greedy output."""
+def test_hybrid_context_and_stop(model):
+    """Continuing a read context gives the same tokens as one long prompt (the n-gram lookup sees the
+    context too), and generation ends at the first stop token, keeping it."""
     cfg, p = model
-    dec = S.HybridSpecDecoder(cfg, p, cfg, Q.quantize_params(p, bits=8), M.FP32_K, k_max=3, k_ngram=6,
-                              ngram_min=2, pearl=True)
+    dec = S.HybridSpecDecoder(cfg, p, cfg, Q.quantize_params(p, bits=8), M.FP32_K, k_max=3, k_ngram=6, ngram_min=2)
     rep = _ids(cfg, 12)
-    prompt = np.concatenate([rep, rep, rep[:6], _ids(cfg, 8, seed=3)])
-    res = dec.generate(prompt, 64)
-    ref = S.SpecDecoder(cfg, p, p, M.FP32_K).greedy(prompt, 64)
-    assert np.array_equal(res.tokens, ref.tokens)
+    doc, prompt = np.concatenate([rep, rep, rep[:6]]), _ids(cfg, 8, seed=3)
+    whole = dec.generate(np.concatenate([doc, prompt]), 48).tokens
+    assert np.array_equal(dec.generate(prompt, 48, context=dec.read(doc)).tokens, whole)
+    stop = int(whole[20])
+    first = int(np.argmax(whole == stop))
+    assert np.array_equal(dec.generate(np.concatenate([doc, prompt]), 48, stop=(stop,)).tokens, whole[:first + 1])
 
 
 def test_hybrid_low_bit_draft_head_matches_greedy(model):

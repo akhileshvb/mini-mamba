@@ -109,7 +109,7 @@ def codec_method(cache: M.Cache, gain: np.ndarray, **kw) -> tuple[M.Cache, float
     return out, nb / B, {"encode_ms": 1e3 * t_enc / B, "decode_ms": 1e3 * t_dec / B, "rank": float(np.mean(rank))}
 
 
-def run_model(model: str, which: list[str], out: Path) -> tuple[list[dict], dict]:
+def run_model(model: str, which: list[str]) -> tuple[list[dict], dict]:
     cfg, p = M.load_model(f"weights/{model}-mlx", prec=PREC)
     gain = model_gain(cfg, p, model, Path("results"))
     E = p["lm_head.weight"].astype(mx.float32)
@@ -173,7 +173,7 @@ def run_model(model: str, which: list[str], out: Path) -> tuple[list[dict], dict
         if name == "wiki512":           # rank of a head's state against its decay statistic
             s = np.stack([np.linalg.svd(np.array(st.ssm.astype(mx.float32)).astype(np.float64), compute_uv=False) for st in cache])
             en = np.cumsum(s ** 2, -1) / np.sum(s ** 2, -1, keepdims=True)            # (L, B, H, P)
-            r99, r999 = ((en < th).sum(-1) + 1 for th in (0.99, 0.999))
+            r99, r999 = ((en < frac).sum(-1) + 1 for frac in (0.99, 0.999))
             qs = np.percentile(gain, [0, 25, 50, 75, 100])
             extra = {"model": model, "rank99_median": float(np.median(r99)), "rank99_mean": float(r99.mean()),
                      "spearman_rank99_gain": spearman(r99.mean(1).reshape(-1), gain.reshape(-1)),
@@ -196,13 +196,13 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     mx.set_cache_limit(1 << 30)
     for model in args.models:
-        rows, extra = run_model(model, args.scenarios, args.out)
+        rows, extra = run_model(model, args.scenarios)
         meta = {"model": model, "prec": PREC.name, "continuation": CONT,
                 "calibration": "per-head decay statistic from WikiText-103 train (eval.state_decay.model_gain)",
                 "bytes": "transform: len(blob) from mamba3.statecodec.encode (all state fields, zlib); dense: ssm at "
                          "the stated bits + a scale per head, other fields at 16 bits"}
         write_json(args.out / f"{model}.json", {"meta": meta, "rows": rows, "rank": extra})
-        write_csv(args.out / f"{model}.csv", [{k: v for k, v in r.items()} for r in rows])
+        write_csv(args.out / f"{model}.csv", rows)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,6 @@ through mamba3/certified.py (exact argmax from a quantized copy).
 from __future__ import annotations
 
 import argparse
-import json
 import time
 from pathlib import Path
 
@@ -82,8 +81,8 @@ def main():
     mx.set_cache_limit(1 << 30)
 
     cfg, p = M.load_model(f"weights/{args.model}-mlx", prec=M.NATIVE_BF16)
-    # calibration rows: the first shards of the self-sampled data (the last shard is the draft
-    # head's validation shard; nothing here is WikiText or eval/prompts.py)
+    # calibration rows: the self-sampled data without its last shard (held out when the published
+    # weights/siso-1.5b-w4 was built; kept so the build reproduces). No WikiText, no eval/prompts.py.
     shards = sorted(Path(args.cal_data).glob("ids_*.npy"), key=lambda f: int(f.stem.split("_")[1]))
     cal = np.concatenate([np.load(f) for f in shards[:-1]])[:args.cal_rows, :-1]
     print(f"calibration: {cal.shape[0]} rows x {cal.shape[1]} tokens", flush=True)
@@ -94,21 +93,21 @@ def main():
     H = gram_matrices(cfg, p, cal)
     print(f"Gram matrices ({time.time() - t0:.0f}s)", flush=True)
 
-    real = {}
+    qparams = {}
     for i in range(cfg.n_layer):
         for m in Q.MODULES:
             k = Q.wkey(i, m)
             W = np.array(p[k].astype(mx.float32), np.float64)
             Hn = np.array(H.pop((i, m)), np.float64)
             codes, S, B, _ = Q.gptq_codes(W, Hn, args.bits)
-            real[k] = Q.qweight(codes, S, B, args.bits)
-            mx.eval(real[k].wq, real[k].scales, real[k].biases)
+            qparams[k] = Q.qweight(codes, S, B, args.bits)
+            mx.eval(qparams[k].wq, qparams[k].scales, qparams[k].biases)
             del p[k]
         print(f"  GPTQ layer {i + 1}/{cfg.n_layer} ({time.time() - t0:.0f}s)", flush=True)
     for k, v in p.items():
-        if k not in real and k != "lm_head.weight":
-            real[k] = v
-    Q.save_qparams(out, real, {"model": args.model, "bits": args.bits, "method": "gptq + online residual hadamard",
+        if k not in qparams and k != "lm_head.weight":
+            qparams[k] = v
+    Q.save_qparams(out, qparams, {"model": args.model, "bits": args.bits, "method": "gptq + online residual hadamard",
                                "calibration": f"{args.cal_data} {cal.shape[0]}x{cal.shape[1]}"})
     print(f"wrote {out} ({time.time() - t0:.0f}s)", flush=True)
 

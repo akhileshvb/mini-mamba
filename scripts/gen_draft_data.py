@@ -1,17 +1,20 @@
-"""Self-distillation data for the recurrent draft head: text the 1.5B model writes itself.
+"""Calibration data written by the 1.5B model itself.
 
     python -m scripts.gen_draft_data --tokens 1500000 --out data/draft_head/siso-1.5b
 
-No dataset is read. Every row starts from the start-of-text token alone and is sampled from the
-1.5B model, so the text follows whatever mix the model was pretrained on. Half the rows are sampled
-the whole way (temperature 0.7 or 1.0); the other half sample a short random prefix (8-96 tokens) and
-then decode greedily, because the demo decodes greedily and greedy text behaves differently (it is
-more predictable and it loops).
+Used by scripts/build_w4.py (GPTQ calibration: the token ids) and mamba3/certified.py (the principal
+directions of the final hidden states: the features). It was first written as training data for a
+recurrent draft head, an experiment that did not beat the 187M draft and was removed (see commit
+2c12f33); the output directory keeps its old name.
+
+No dataset is read, so WikiText and eval/prompts.py stay untouched for evaluation. Every row starts
+from the start-of-text token alone and is sampled from the 1.5B model, so the text follows whatever
+mix the model was pretrained on. Half the rows are sampled the whole way (temperature 0.7 or 1.0);
+the other half sample a short random prefix (8-96 tokens) and then decode greedily, because the demo
+decodes greedily and greedy text behaves differently (it is more predictable and it loops).
 
 Per row we store the token ids and the 1.5B model's final hidden state (the lm_head input, bf16) at
-every position: h[t] is computed after reading ids[t] and its logits predict ids[t + 1]. The draft
-head's training target needs no extra storage: it is softmax(lm_head(h[t + 1])), recomputed from the
-stored features with the frozen lm_head.
+every position: h[t] is computed after reading ids[t] and its logits predict ids[t + 1].
 
 Output, per shard s (written as it goes, so an interrupted run keeps its finished shards):
   ids_s.npy   int32  (rows, L + 1)     ids[:, 0] is BOS

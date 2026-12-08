@@ -10,6 +10,12 @@ the last accepted token. `rollback`:
   "recompute": the target reruns the accepted tokens from the pre-round state.
 `sync`: hand the target's state to the draft every round (the states have the same shapes);
 otherwise the draft keeps its own state and rolls back to its cache after the last accepted token.
+
+HybridSpecDecoder is the fast decoder: a separate small draft model (the 187M of the same family)
+plus n-gram lookup (`ngram_draft`: copy what followed an earlier occurrence of the last tokens),
+verified by the fused multi-token decode kernel (mamba3/multistep.py), optionally with the certified
+exact-argmax lm_head (mamba3/certified.py). `read` and `Context` let it continue text it has already
+read (a long document), and `stop` ends generation at an end-of-text token.
 """
 
 from __future__ import annotations
@@ -21,6 +27,8 @@ import mlx.core as mx
 import numpy as np
 
 from mamba3 import model as M
+from mamba3 import multistep as MS
+from mamba3 import quant as Q
 
 ROLLBACKS = ("rebuild", "states", "recompute")
 
@@ -70,11 +78,20 @@ def to_draft_basis(p_draft: dict, cache: M.Cache) -> M.Cache:
 
 
 @dataclass
+class Context:
+    """Text already read by a HybridSpecDecoder: both models' states and the tokens (for the n-gram lookup)."""
+    cache: M.Cache
+    draft_cache: M.Cache
+    tokens: list[int]
+
+
+@dataclass
 class Result:
     tokens: np.ndarray
     seconds: float                      # decoding only (after the prompt prefill)
     accepted: list[int] = field(default_factory=list)   # accepted draft tokens per round
-    k: int = 0
+    k: int = 0                          # draft tokens per round (SpecDecoder)
+    drafted: list[int] | None = None    # draft tokens per round, when it varies (HybridSpecDecoder)
 
     @property
     def ms_per_token(self) -> float:
@@ -82,7 +99,8 @@ class Result:
 
     @property
     def acceptance(self) -> float:
-        return sum(self.accepted) / (self.k * len(self.accepted))
+        proposed = sum(self.drafted) if self.drafted is not None else self.k * len(self.accepted)
+        return sum(self.accepted) / proposed
 
     @property
     def tokens_per_round(self) -> float:
@@ -192,215 +210,208 @@ def ngram_draft(ctx: list[int], max_len: int, ngram_max: int = 4, ngram_min: int
     return []
 
 
+def prepare_draft(draft: dict) -> tuple[dict, mx.array]:
+    """The draft model as HybridSpecDecoder runs it best: 8-bit weights, a 4-bit lm_head (the
+    largest matrix, read every draft step), and the bf16 lm_head rows for exact top-8 rescoring.
+    Returns (draft params, draft_rows)."""
+    return Q.quantize_params(draft, bits=8, lm_head_bits=4), draft["backbone.embedding.weight"]
+
+
 class HybridSpecDecoder:
-    """Greedy speculative decoding with a separate small draft model (same vocabulary, its own state)
-    and two cheap ways to spend fewer draft steps per accepted token:
+    """Greedy speculative decoding with a separate small draft model (same vocabulary, its own state).
+    Each round proposes tokens one of two ways:
 
-      ngram:  prompt lookup first. If the last few tokens occurred earlier in the prompt or output, the
-              tokens after that occurrence are the draft, at no model cost (repeats, quotes, code).
-      adaptive: otherwise the draft model proposes up to k_max tokens and stops after the first token
-              whose draft probability is below `tau` (pipelined: step i + 1 is queued before p_i is read).
+      ngram:  prompt lookup first. If the last few tokens occurred earlier in the context or output,
+              the tokens after that occurrence are the draft, at no model cost (repeats, quotes, code).
+      model:  otherwise the draft model proposes k_max tokens.
 
-    The verify pass costs almost the same for 2 or 13 tokens (it reads the weights once), so long
-    drafts are worth it when they are likely right, and drafting is what to save on. The output is
-    the target's greedy output (as SpecDecoder; up to bf16 near-ties between verify and step logits).
-    The draft runs behind: tokens it did not draft itself are fed to it in one chunk before it drafts.
+    The target checks all of them in one verify pass, which costs almost the same for 2 or 13 tokens
+    (it reads the weights once), and keeps the longest prefix it agrees with plus its own next token.
+    The output is the target's greedy output (as SpecDecoder; up to bf16 near-ties between verify and
+    step logits). The draft runs behind: tokens it did not draft itself are fed to it in one chunk
+    with its next step.
     """
 
     def __init__(self, cfg, target: dict, draft_cfg, draft: dict, prec=M.NATIVE_BF16_K, k_max: int = 3,
-                 tau: float = 0.4, ngram: bool = True, adaptive: bool = False, k_ngram: int = 10,
-                 multistep: bool = True, ngram_min: int = 3, refine: bool = False, cert=None,
-                 pearl: bool = False, draft_rows: mx.array | None = None):
+                 ngram: bool = True, k_ngram: int = 10, ngram_min: int = 3, multistep: bool = True,
+                 refine: bool = False, cert=None, draft_rows: mx.array | None = None):
         self.cfg, self.dcfg, self.target, self.draft, self.prec = cfg, draft_cfg, target, draft, prec
-        self.k_max, self.tau, self.ngram, self.adaptive, self.k_ngram = k_max, tau, ngram, adaptive, k_ngram
-        self.ngram_min = ngram_min
-        self.refine = refine and multistep    # settle bf16 near-ties in fp32 (multistep.refined_argmax)
+        self.k_max, self.ngram, self.k_ngram, self.ngram_min = k_max, ngram, k_ngram, ngram_min
+        if not multistep and (refine or cert is not None):
+            raise ValueError("refine and cert need the multistep verify (they read its final hidden states)")
         self.multistep = multistep      # verify with mamba3/multistep.py (fused T-token decode) vs chunked
-        self.cert = cert if multistep else None   # mamba3.certified.CertifiedHead: verify skips the lm_head
-        # PEARL-style post-verify drafting: while the target verifies a model round that follows a fully
-        # accepted one, a second GPU stream drafts the next round, assuming every draft is accepted and the
-        # target's bonus token equals the draft's next guess; used only if both hold.
-        self.pearl = pearl and not adaptive
+        self.refine = refine            # settle bf16 near-ties in fp32 (multistep.refined_argmax)
+        self.cert = cert                # mamba3.certified.CertifiedHead: the verify skips the lm_head
+        self.max_len = max(k_max, k_ngram) + 1   # longest verify (token + drafts): shapes compiled in warmup
         # draft_rows: the draft's bf16 lm_head rows (V, D). With a low-bit draft lm_head (cheaper to read),
         # the draft's token is its top-8 under that head rescored exactly against these rows, which gives
         # back the full-precision draft's choices (top-1 agreement with the target unchanged).
         self.draft_rows = draft_rows
-        self.side = mx.new_stream(mx.gpu) if self.pearl else None
         self.target_step = M.compile_step(cfg, target, prec)
         self.draft_step = M.compile_step(draft_cfg, draft, prec)
         if multistep:
-            from mamba3 import multistep as MS
-            self._ms = MS
             self.verify = MS.compile_verify(cfg, target, prec, logits=self.cert is None)
-            self.rollback = MS.compile_rollback(cfg, target, prec)
-            draft_verify = MS.compile_verify(draft_cfg, draft, prec)
-            self.draft_fwd = lambda ids, c: draft_verify(ids, c)[:2]
-            self.draft_fwd_h = lambda ids, c: (lambda o: (o[0], o[1], o[2][-1]))(draft_verify(ids, c))
+            self.rollback_fn = MS.compile_rollback(cfg, target, prec)
+            self._draft_verify = MS.compile_verify(draft_cfg, draft, prec)
+            self.draft_fwd = lambda ids, c: self._draft_verify(ids, c)[:2]
         else:
             self.verify = compile_forward(cfg, target, prec, scan=True)
             self.draft_fwd = compile_forward(draft_cfg, draft, prec, scan=False)
 
-    def _prefill(self, cfg, p, prompt):
-        fh, lg, cache = M.forward_chunked(cfg, p, mx.array(prompt)[None], prec=self.prec, logits="last")
-        tok = (self._ms.refined_argmax(p, fh[:, -1], lg[:, -1]) if self.refine and p is self.target
-               else mx.argmax(lg[:, -1], axis=-1))
+    def _draft_fwd_hidden(self, ids, dcache):
+        """The draft over ids (1, T): (logits, cache after ids, final hidden states)."""
+        lg, cache, saved = self._draft_verify(ids, dcache)
+        return lg, cache, saved[-1]
+
+    def _prefill(self, cfg, p, prompt, cache=None, refine: bool = False):
+        fh, lg, cache = M.forward_chunked(cfg, p, mx.array(prompt)[None], cache=cache, prec=self.prec, logits="last")
+        tok = MS.refined_argmax(p, fh[:, -1], lg[:, -1]) if refine else mx.argmax(lg[:, -1], axis=-1)
         mx.eval(tok, _flat(cache))
         return cache, tok
+
+    def _read_both(self, ids, context: Context | None):
+        """Both models read ids after `context`. Returns (target cache, draft cache, the target's next
+        token, all tokens read so far)."""
+        cache, tok = self._prefill(self.cfg, self.target, ids, context.cache if context else None, self.refine)
+        dcache, _ = self._prefill(self.dcfg, self.draft, ids, context.draft_cache if context else None)
+        return cache, dcache, tok, (context.tokens if context else []) + list(map(int, ids))
 
     def warmup(self, prompt: np.ndarray) -> None:
         cache, tok = self._prefill(self.cfg, self.target, prompt)
         dcache, _ = self._prefill(self.dcfg, self.draft, prompt)
-        for n in range(2, max(self.k_max, self.k_ngram) + 2):
+        for n in range(2, self.max_len + 1):
             ids = mx.repeat(tok, n)[None]
-            lg, c, sc = self.verify(ids, cache)
-            mx.eval(lg, _flat(c), [list(s) if isinstance(s, tuple) else s for s in sc])
+            lg, c, saved = self.verify(ids, cache)
+            mx.eval(lg, _flat(c), [list(s) if isinstance(s, tuple) else s for s in saved])
             mx.eval(self.draft_fwd(ids, dcache)[0])
             if self.multistep:
-                mx.eval(_flat(self.rollback(sc, cache, n - 1)))
+                mx.eval(_flat(self.rollback_fn(saved, cache, n - 1)))
         mx.eval(self.target_step(tok, cache)[1], self.draft_step(tok, dcache)[1])
 
     def _catch_up(self, dcache, pend: list[int]):
         """Feed the draft the tokens it has not seen (all but the last, which its next step takes)."""
         if len(pend) == 1:
             return self.draft_step(mx.array(pend), dcache)[2]
-        if len(pend) <= max(self.k_max, self.k_ngram) + 1:     # shapes compiled in warmup
+        if len(pend) <= self.max_len:                           # shapes compiled in warmup
             return self.draft_fwd(mx.array(pend)[None], dcache)[1]
         return M.forward_chunked(self.dcfg, self.draft, mx.array(pend)[None], dcache, self.prec, logits=False,
                                  layer_eval=False)[2]
 
     def _dpick(self, fh, lg):
-        """The draft's next token from its final hidden fh (1, D) and logits lg (1, V)."""
+        """The draft's next token from its final hidden fh (1, D) and logits lg (1, V). With draft_rows,
+        its top 8 under the low-bit head are rescored exactly (8: the 4-bit head's error rarely
+        pushes the true top token further down)."""
         if self.draft_rows is None:
             return mx.argmax(lg, axis=-1)
-        cand = mx.argpartition(-lg, 7, axis=-1)[..., :8]                              # (1, 8)
-        ex = (self.draft_rows[cand].astype(mx.float32) * fh.astype(mx.float32)[..., None, :]).sum(-1)
-        return mx.take_along_axis(cand, mx.argmax(ex, axis=-1)[..., None], axis=-1)[..., 0]
-
-    def _pmax(self, lg):
-        return mx.softmax(lg.astype(mx.float32), axis=-1).max(axis=-1) if self.adaptive else None
+        return MS.refined_argmax(self.draft, fh, lg, top=8, weight=self.draft_rows)
 
     def _model_draft(self, tok, dcache, pend: list[int] | None = None):
-        """Draft until k_max tokens or a token with draft probability < tau. Returns (drafts, caches
-        after each draft's input, i.e. dcaches[i] has consumed tok, d_1 .. d_i). Tokens the draft has
-        not seen yet (pend) go into its first step as one multi-token forward, which costs about one step
-        (the matmuls are weight-bound), instead of a catch-up step before it."""
-        drafts, dcaches = [], []
-        t = tok
-        if pend and self.multistep and len(pend) + 1 <= max(self.k_max, self.k_ngram) + 1:
-            lg, dcache, fh = self.draft_fwd_h(mx.concatenate([mx.array(pend), tok])[None], dcache)
+        """k_max draft tokens after `tok`. Returns (drafts, dcaches) where dcaches[i] has consumed tok,
+        d_1 .. d_i. Tokens the draft has not seen yet (pend) go into its first step as one multi-token
+        forward, which costs about one step (the matmuls are weight-bound), instead of a catch-up step.
+        Each step is queued before the previous token is read, so the GPU never waits for Python."""
+        if pend and self.multistep and len(pend) < self.max_len:
+            lg, dcache, fh = self._draft_fwd_hidden(mx.concatenate([mx.array(pend), tok])[None], dcache)
             lg, fh = lg[0, -1:], fh[0, -1:]
         else:
             if pend:
                 dcache = self._catch_up(dcache, pend)
-            fh, lg, dcache = self.draft_step(t, dcache)
-        nxt, pmax = self._dpick(fh, lg), self._pmax(lg)
-        mx.async_eval(nxt, *([pmax] if self.adaptive else []))
-        dcaches.append(dcache)
+            fh, lg, dcache = self.draft_step(tok, dcache)
+        nxt = self._dpick(fh, lg)
+        mx.async_eval(nxt)
+        drafts, dcaches = [], [dcache]
         for i in range(self.k_max):
-            cur, pcur = nxt, pmax
-            if i + 1 < self.k_max:   # queue the next step before reading this one's probability
-                fh, lg, dcache2 = self.draft_step(cur, dcache)
-                nxt, pmax = self._dpick(fh, lg), self._pmax(lg)
-                mx.async_eval(nxt, *([pmax] if self.adaptive else []))
-            drafts.append(cur)
-            if self.adaptive and pcur.item() < self.tau:
-                break
+            drafts.append(nxt)
             if i + 1 < self.k_max:
-                dcache = dcache2
+                fh, lg, dcache = self.draft_step(nxt, dcache)
+                nxt = self._dpick(fh, lg)
+                mx.async_eval(nxt)
                 dcaches.append(dcache)
         return drafts, dcaches
 
-    def generate(self, prompt: np.ndarray, n_new: int, on_tokens=None) -> Result:
-        """on_tokens(tokens, source) streams the output: source "target" (the target's own token),
-        "ngram" or "draft" (accepted draft tokens)."""
-        cache, tok = self._prefill(self.cfg, self.target, prompt)
-        dcache, _ = self._prefill(self.dcfg, self.draft, prompt)
-        ctx = list(map(int, prompt))
-        out, accepted, t0 = [tok.item()], [], time.perf_counter()
+    def read(self, ids: np.ndarray, context: Context | None = None) -> Context:
+        """Read tokens into both models' states (on top of `context`, if given), without generating."""
+        cache, dcache, _, tokens = self._read_both(ids, context)
+        return Context(cache, dcache, tokens)
+
+    def generate(self, prompt: np.ndarray, n_new: int, on_tokens=None, context: Context | None = None,
+                 stop: tuple[int, ...] = ()) -> Result:
+        """Greedy-decode n_new tokens after `prompt`.
+
+        on_tokens(tokens, source) streams the output; source is "target" (the target's own token),
+        "ngram" or "draft" (accepted draft tokens). context: states after text already read (see
+        `read`); the prompt continues it, and the n-gram lookup searches it too. Generation ends
+        after n_new tokens or at the first token in `stop` (which is kept)."""
+        cache, dcache, tok, history = self._read_both(prompt, context)
+        out, accepted, drafted_per_round, t0 = [tok.item()], [], [], time.perf_counter()
+        self.stats = {"ngram_rounds": 0, "model_rounds": 0, "cert_fallback": 0}   # read by the evals
         if on_tokens:
             on_tokens(out[:], "target")
-        self.stats = {"ngram_rounds": 0, "model_rounds": 0, "ngram_accepted": 0, "model_accepted": 0, "drafted": 0,
-                      "cert_fallback": 0, "pearl_tries": 0, "pearl_hits": 0}
-        pend: list[int] = []
-        pre, last_full = None, False          # tokens the draft has not consumed, before `tok`
-        while len(out) < n_new:
-            hist = ctx + out
-            d = ngram_draft(hist, min(self.k_ngram, n_new - len(out)), ngram_min=self.ngram_min) if self.ngram else []
-            dcaches = None
-            if d:
-                self.stats["ngram_rounds"] += 1
-                drafts = [mx.array([x]) for x in d]
-            elif pre is not None:                         # drafted during the last verify (PEARL)
-                drafts, dcaches = pre
-                self.stats["model_rounds"] += 1
+        pend: list[int] = []                     # tokens before `tok` the draft has not consumed yet
+        while len(out) < n_new and out[-1] not in stop:
+            # 1. propose: copy from the history if the last tokens occurred before, else ask the draft
+            copy = ngram_draft(history + out, min(self.k_ngram, n_new - len(out)), ngram_min=self.ngram_min) \
+                if self.ngram else []
+            if copy:
+                drafts, dcaches, source = [mx.array([x]) for x in copy], None, "ngram"
             else:
                 drafts, dcaches = self._model_draft(tok, dcache, pend)
-                pend = []
-                self.stats["model_rounds"] += 1
-            pre = None
-            k = len(drafts)
-            self.stats["drafted"] += k
+                pend, source = [], "draft"
+            self.stats[f"{'ngram' if copy else 'model'}_rounds"] += 1
+
+            # 2. verify: the target's greedy token after tok and after each draft, in one pass
             ids = mx.concatenate([tok, *drafts])[None]
-            lg, vcache, scans = self.verify(ids, cache)
-            if self.cert is not None:
-                fh = scans[-1][0]
-                g, ok, _ = self.cert(fh)
-            ext = None
-            if self.pearl and dcaches is not None and last_full and len(dcaches) == k:
-                mx.async_eval(g if self.cert is not None else lg, ids)   # the verify goes first
-                with mx.stream(self.side):
-                    dh, dl, c = self.draft_step(drafts[-1], dcaches[-1])
-                    c_k = c                                              # consumed tok, d_1..d_k
-                    guess = self._dpick(dh, dl)                          # the draft's guess for the bonus
-                    t, ext_d, ext_c = guess, [], []
-                    for _ in range(self.k_max):
-                        dh, dl, c = self.draft_step(t, c)
-                        ext_c.append(c)
-                        t = self._dpick(dh, dl)
-                        ext_d.append(t)
-                mx.async_eval(guess, ext_d, [_flat(c) for c in ext_c])
-                ext = (guess, ext_d, ext_c, c_k)
-            if self.cert is not None:
-                mx.eval(g, ok, ids)
-                if not bool(np.all(np.array(ok))):       # rare: a candidate set overflowed
-                    self.stats["cert_fallback"] += 1
-                    g = self._ms.refined_argmax(self.target, fh, M._lin(fh, self.target["lm_head.weight"], self.prec))
-                    mx.eval(g)
-            else:
-                g = self._ms.refined_argmax(self.target, scans[-1][0], lg[0]) if self.refine else mx.argmax(lg[0], axis=-1)
-                mx.eval(g, ids)
-            g, dd = np.array(g), np.array(ids[0, 1:])
-            a = int(np.argmin(np.append(dd == g[:k], False)))
-            new = [*dd[:a].tolist(), int(g[a])]
+            vcache, saved, greedy = self._verify(ids, cache)
+            drafted = np.array(ids[0, 1:])
+            a = int(np.argmin(np.append(drafted == greedy[:len(drafts)], False)))   # drafts accepted
+            new = [*drafted[:a].tolist(), int(greedy[a])]
+            hit = next((i for i, t in enumerate(new) if t in stop), None)
+            if hit is not None:                  # keep the stop token, drop what follows
+                new, a = new[:hit + 1], min(a, hit + 1)
+            new = new[:n_new - len(out)]         # the last round may verify past n_new
+            a = min(a, len(new))
             out += new
-            if on_tokens:
-                on_tokens(dd[:a].tolist(), "draft" if dcaches is not None else "ngram")
-                on_tokens([int(g[a])], "target")
             accepted.append(a)
-            self.stats["ngram_accepted" if dcaches is None else "model_accepted"] += a
-            if a == k:
-                cache = vcache
-            elif self.multistep:
-                cache = self.rollback(scans, cache, a + 1)
+            drafted_per_round.append(len(drafts))
+            if on_tokens:
+                on_tokens(new[:a], source)
+                on_tokens(new[a:], "target")
+            if hit is not None or len(out) >= n_new:
+                break
+
+            # 3. advance both states to just before the target's token
+            cache = vcache if a == len(drafts) else self._rolled_back(saved, cache, a)
+            behind = [int(np.array(tok)[0]), *drafted[:a].tolist()]     # tokens now before greedy[a]
+            if dcaches is None:
+                pend = pend + behind
+            elif a < len(dcaches):
+                dcache = dcaches[a]                                     # consumed tok, d_1 .. d_a
             else:
-                cache = cache_at(scans, a, self.prec)
-            # draft bookkeeping: what the draft has consumed vs the new position
-            seq = [int(np.array(tok)[0]), *dd[:a].tolist()]          # tokens now behind g[a]
-            if dcaches is not None and a < len(dcaches):
-                dcache = dcaches[a]                                   # consumed tok, d_1..d_a
-            elif dcaches is not None:
-                dcache, pend = dcaches[-1], seq[len(dcaches):]
-            else:
-                pend = pend + seq
-            tok = mx.array([int(g[a])])
-            last_full = dcaches is not None and a == k
-            if ext is not None:
-                self.stats["pearl_tries"] += 1
-                if a == k and int(g[a]) == int(ext[0].item()):
-                    self.stats["pearl_hits"] += 1
-                    # next round's drafts are ready; if an n-gram round comes first instead, the draft
-                    # state is "consumed everything before the bonus" (c_k), as after any round
-                    pre, dcache, pend = (ext[1], ext[2]), ext[3], []
+                dcache, pend = dcaches[-1], behind[len(dcaches):]
+            tok = mx.array([int(greedy[a])])
         mx.eval(_flat(cache))
-        r = Result(np.array(out[:n_new]), time.perf_counter() - t0, accepted, max(self.k_max, 1))
-        return r
+        return Result(np.array(out), time.perf_counter() - t0, accepted, self.k_max, drafted_per_round)
+
+    def _verify(self, ids, cache):
+        """The target over ids (1, T). Returns (cache after all of ids, what the rollback needs, the
+        target's greedy token after each position (T,))."""
+        lg, vcache, saved = self.verify(ids, cache)
+        fh = saved[-1][0] if self.multistep else None      # the final hidden states (multistep verify)
+        if self.cert is not None:
+            greedy, ok, _ = self.cert(fh)
+            mx.eval(greedy, ok, ids)
+            if not bool(np.all(np.array(ok))):  # rare: a candidate set overflowed; use the full lm_head
+                self.stats["cert_fallback"] += 1
+                greedy = MS.refined_argmax(self.target, fh, M._lin(fh, self.target["lm_head.weight"], self.prec))
+        elif self.refine:
+            greedy = MS.refined_argmax(self.target, fh, lg[0])
+        else:
+            greedy = mx.argmax(lg[0], axis=-1)
+        mx.eval(greedy, ids)
+        return vcache, saved, np.array(greedy)
+
+    def _rolled_back(self, saved, cache, a: int):
+        """The target's state after tok and the first a drafts (the verify consumed all of them)."""
+        if self.multistep:
+            return self.rollback_fn(saved, cache, a + 1)
+        return cache_at(saved, a, self.prec)

@@ -5,14 +5,13 @@
 Batch 1, greedy, 128 new tokens per prompt, fused kernels. Prompt sets:
   heldout   eval/prompts.py (26 mixed-domain prompts in 7 categories; never used for tuning)
   wikitext  16 WikiText-103 test windows (as eval/spec_hybrid.py)
-Every speedup is against the bf16 greedy baseline re-measured in the same run (mamba3/demo.py
+Every speedup is against the bf16 greedy baseline re-measured in the same run (mamba3/generate.py
 greedy_stream: compiled fused-kernel step, pipelined, fp32 near-tie settling).
 Rows:
   greedy {bf16, W4}          plain decoding (W4: + certified head)
   hybrid {bf16, W8, W4}      HybridSpecDecoder: 187M W8 draft (k = 3) + n-gram lookup + multistep verify
   ... + cert                 the verify skips the lm_head; mamba3/certified.py gives the exact argmax
                              of the bf16 lm_head (so a quantized target keeps an exact bf16 vocabulary)
-  ... + pearl                PEARL-style post-verify drafting on a second GPU stream
 Targets: W8 = RTN g64 (quant.quantize_params), W4 = GPTQ + online residual Hadamard
 (scripts/build_w4.py, calibrated on the model's own samples). `identical` = share of prompts whose
 output equals the bf16 greedy output; `prefix` = mean tokens before the first difference.
@@ -31,8 +30,8 @@ from eval.prompts import all_prompts
 from mamba3 import certified as C
 from mamba3 import model as M
 from mamba3 import quant as Q
-from mamba3.demo import greedy_stream
-from mamba3.speculative import HybridSpecDecoder
+from mamba3.generate import greedy_stream
+from mamba3.speculative import HybridSpecDecoder, prepare_draft
 
 PREC = M.NATIVE_BF16_K
 N_NEW = 128
@@ -50,7 +49,6 @@ def main():
     ap.add_argument("--w4", default=None, help="W4 weights dir (default weights/<model>-w4)")
     ap.add_argument("--sets", nargs="+", default=["heldout", "wikitext"])
     ap.add_argument("--rows", nargs="+", default=None, help="subset of row names")
-    ap.add_argument("--draft-head-bits", type=int, default=4, help="draft lm_head bits (4: + exact top-8 rescoring)")
     ap.add_argument("--k", type=int, default=3)
     ap.add_argument("--out", type=Path, default=Path("results/1.5b/fast"))
     args = ap.parse_args()
@@ -67,21 +65,17 @@ def main():
     fam = args.model.split("-")[0]
     cfg, p = M.load_model(f"weights/{args.model}-mlx", prec=PREC)
     dcfg, dp = M.load_model(f"weights/{fam}-187m-mlx", prec=PREC)
-    # draft: W8 body; its lm_head at W4 with exact top-8 rescoring (args.draft_head_bits = 8: tied W8 head)
-    dq = Q.quantize_params(dp, bits=8, lm_head_bits=args.draft_head_bits if args.draft_head_bits != 8 else None)
-    drows = dp["backbone.embedding.weight"] if args.draft_head_bits != 8 else None
+    dq, drows = prepare_draft(dp)                                          # W8 body, W4 lm_head + rescoring
     head = C.load_or_build(cfg, p["lm_head.weight"], args.model)          # W8 copy, k = 32
     targets = {"bf16": p, "W8": Q.quantize_params(p, bits=8),
-               "W4": Q.load_qparams(args.w4 or f"weights/{args.model}-w4", cfg)}
+               "W4": Q.load_qparams(args.w4 or f"weights/{args.model}-w4")}
 
-    def hybrid(t, cert, pearl=False):
-        return lambda: HybridSpecDecoder(cfg, targets[t], dcfg, dq, PREC, k_max=args.k, refine=True, draft_rows=drows,
-                                         cert=head if cert else None, pearl=pearl)
-    rows_def = [("greedy W4 + cert", "greedy", "W4", True, False),
-                ("hybrid bf16", "hybrid", "bf16", False, False), ("hybrid bf16 + cert", "hybrid", "bf16", True, False),
-                ("hybrid bf16 + pearl", "hybrid", "bf16", False, True),
-                ("hybrid W8 + cert", "hybrid", "W8", True, False), ("hybrid W4 + cert", "hybrid", "W4", True, False),
-                ("hybrid W4 + cert + pearl", "hybrid", "W4", True, True)]
+    def hybrid(t, cert):
+        return HybridSpecDecoder(cfg, targets[t], dcfg, dq, PREC, k_max=args.k, refine=True, draft_rows=drows,
+                                 cert=head if cert else None)
+    rows_def = [("greedy W4 + cert", "greedy", "W4", True),
+                ("hybrid bf16", "hybrid", "bf16", False), ("hybrid bf16 + cert", "hybrid", "bf16", True),
+                ("hybrid W8 + cert", "hybrid", "W8", True), ("hybrid W4 + cert", "hybrid", "W4", True)]
     if args.rows:
         rows_def = [r for r in rows_def if r[0] in args.rows]
     greedy_stream(cfg, p, warm, 4, lambda i: None)
@@ -99,7 +93,7 @@ def main():
         print(f"[{set_name}] greedy bf16 {1e3 * tb / (N_NEW * len(prompts)):.2f} ms/token", flush=True)
         rows.append({"set": set_name, "decoder": "greedy bf16", "ms_per_token": 1e3 * tb / (N_NEW * len(prompts)),
                      "speedup": 1.0, "identical": 1.0, "prefix": float(N_NEW)})
-        for name, kind, t, cert, pearl in rows_def:
+        for name, kind, t, cert in rows_def:
             outs, secs, extra = [], [], {}
             if kind == "greedy":
                 for _, pr in prompts:
@@ -107,9 +101,9 @@ def main():
                     secs.append(greedy_stream(cfg, targets[t], pr, N_NEW, o.extend, cert=head if cert else None))
                     outs.append(np.array(o))
             else:
-                dec = hybrid(t, cert, pearl)()
+                dec = hybrid(t, cert)
                 dec.warmup(warm)
-                acc = {"ngram_rounds": 0, "model_rounds": 0, "cert_fallback": 0, "pearl_tries": 0, "pearl_hits": 0}
+                acc = {"ngram_rounds": 0, "model_rounds": 0, "cert_fallback": 0}
                 n_rounds = 0
                 for _, pr in prompts:
                     r = dec.generate(pr, N_NEW)
@@ -129,8 +123,7 @@ def main():
                 row[f"x_{c}"] = sum(base[i][1] for i in ii) / sum(secs[i] for i in ii)
             rows.append(row)
             per = "  ".join(f"{c[:6]} x{row[f'x_{c}']:.2f}" for c in cats) if len(cats) > 1 else ""
-            ex = (f"  cert fallbacks {extra['cert_fallback']}" if extra.get('cert_fallback') else "") + \
-                 (f"  pearl {extra['pearl_hits']}/{extra['pearl_tries']}" if extra.get('pearl_tries') else "")
+            ex = f"  cert fallbacks {extra['cert_fallback']}" if extra.get('cert_fallback') else ""
             print(f"  {name:24s} x{row['speedup']:.2f} ({row['ms_per_token']:.2f} ms/tok)  identical {row['identical']:.2f} "
                   f"prefix {row['prefix']:.0f}  {per}{ex}", flush=True)
             mx.clear_cache()

@@ -85,12 +85,12 @@ class CertifiedHead:
             qn.append(mx.sqrt(mx.sum(q * q, -1)))
             mx.eval(A[-1], r[-1], qn[-1])
         self.A = mx.concatenate(A)                     # (V, k) fp32
-        self.r = mx.concatenate(r) * (1 + 1e-5) + 1e-7
+        self.r = mx.concatenate(r) * (1 + 1e-5) + 1e-7  # rounded up: the bound must hold despite fp32 norms
         self.qn = mx.concatenate(qn)
         mx.eval(self.A, self.r, self.qn)
 
     @classmethod
-    def from_features(cls, W, feats: np.ndarray, k: int = 64, **kw) -> "CertifiedHead":
+    def from_features(cls, W, feats: np.ndarray, k: int = 32, **kw) -> "CertifiedHead":
         return cls(W, principal_directions(feats, k), **kw)
 
     @property
@@ -105,6 +105,7 @@ class CertifiedHead:
         a = mx.quantized_matmul(h16, self.wq, self.sc, self.bi, transpose=True, group_size=self.group_size,
                                 bits=self.bits).astype(F32) + c @ self.A.T
         hn2 = mx.sum(h * h, -1, keepdims=True)
+        # the margins (1 + 1e-5, + 1e-6, + 1e-5) round each fp32 term of the bound up, so it stays an upper bound
         hperp = mx.sqrt(mx.maximum(hn2 - mx.sum(c * c, -1, keepdims=True), 0.0)) * (1 + 1e-5) + 1e-6
         dh = mx.sqrt(mx.sum(mx.square(h - h16.astype(F32)), -1, keepdims=True))
         b = self.r * hperp + self.qn * (dh + 2e-4 * mx.sqrt(hn2)) + 2.0 ** -10 * mx.abs(a) + 1e-5

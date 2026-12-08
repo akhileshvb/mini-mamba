@@ -93,6 +93,9 @@ the results of the command it points to.
 | `eval.spec_decode spec --models siso-1.5b mimo-1.5b --prec native_bf16 --drafts rtn --out results/1.5b/native_bf16` | `1.5b/native_bf16/spec_decode.{json,csv}` (op-by-op path) |
 | `eval.spec_decode spec --models siso-1.5b mimo-1.5b --prec native_bf16_kernels --drafts rtn --out results/1.5b/v2` | `1.5b/v2/spec_decode.{json,csv}` (fused kernels incl. the verify pass; `1.5b/spec_decode.*` is the same run before the fused verify) |
 | `eval.spec_hybrid --models siso-1.5b mimo-1.5b --out results/1.5b/hybrid` ← kernels baseline | `1.5b/hybrid/spec_hybrid.{json,csv}` |
+| `eval.spec_fast --out results/1.5b/fast_v4` | `1.5b/fast_v4/spec_fast.{json,csv}` (W4 target, certified head; held-out prompts and WikiText) |
+| `eval.state_checkpoint --models siso-1.5b siso-187m` | `state_checkpoint/<model>.{json,csv}` (compressed state checkpoints) |
+| `eval.compose --models siso-1.5b siso-187m` | `compose/<model>.{json,csv}` (cached documents appended without a forward pass) |
 
 Model code: `mamba3/model.py` (MLX), `mamba3/reference_torch.py`, `mamba3/quant.py` (quantizers,
 GPTQ, Hadamard, real-kernel export), `mamba3/convert.py`, `mamba3/kernels.py` (fused Metal kernels:
@@ -100,16 +103,40 @@ decode step, q/k rotation, chunk scan; on with `Precision.kernels`, e.g. `M.NATI
 `mamba3/generate.py` (greedy generation, pipelined decode), `mamba3/speculative.py` (greedy
 self-speculative decoding; `HybridSpecDecoder`: 187M draft + n-gram prompt lookup),
 `mamba3/multistep.py` (T decode steps in one fused kernel: the speculative verify pass),
-`mamba3/demo.py` (live demo). Math with line citations into the
+`mamba3/certified.py` (exact greedy argmax from a quantized lm_head), `mamba3/statecodec.py`
+(compressed checkpoints of the recurrent state), `mamba3/compose.py` (append a cached document to a
+context without a forward pass). Live demo: `demo/`. Math with line citations into the
 vendored upstream sources (`third_party/mamba_ref/`): `docs/mamba3_math.md`.
 
-## Fast 1.5B decoding (demo)
+## Live demo
 
+```bash
+python -m demo          # loads the models (~10 s) and opens http://127.0.0.1:8765
 ```
-python -m mamba3.demo --prompt "The capital of France is"      # baseline vs fast, streamed
-python -m mamba3.demo                                          # interactive
-python -m mamba3.demo --target w8                              # near-lossless W8 target
-```
+
+The page runs the same prompt through two versions of siso-1.5b and shows both outputs side by side
+at their real speeds:
+
+- **Naive baseline:** fp32 weights, every operation run one at a time in MLX (no custom kernels,
+  no compilation, no quantization), the prompt read one token at a time, one token per forward pass.
+- **Optimized:** fused Metal kernels and the chunked prefill scan, a 4-bit GPTQ + Hadamard target,
+  the certified exact-argmax lm_head, and hybrid speculative decoding (187M draft + n-gram lookup +
+  one fused multi-token verify pass).
+
+Both decode greedily, so the texts differ only through the 4-bit weights. Each run ends with the
+speedup and how the naive fp32 model scores both outputs (perplexity). **Generate** takes any text;
+**Long document** reads a sample article, a `.txt` file or pasted text once, keeps the 1.5B's state
+as a ~2 MB compressed checkpoint (`mamba3/statecodec.py`; 51.7 MB in memory), and answers each
+question from that checkpoint. On an M4 Pro: ~30 tok/s naive vs ~180-250 tok/s optimized (6-8x);
+a 2,000-token document takes ~1 s to read optimized vs ~60 s token by token.
+
+Needs `weights/siso-1.5b-mlx` (with `certified_U32.npy`), `weights/siso-1.5b-w4` (`scripts/build_w4.py`,
+calibrated on `scripts/gen_draft_data.py` output), `weights/siso-187m-mlx`, the tokenizer, and about
+10 GB of free memory. The two runs share one GPU, so they run one after the other; the page replays the
+optimized run on the naive run's clock. Sample articles in `demo/samples/` are from WikiText-103
+(Wikipedia, CC BY-SA).
+
+## Fast 1.5B decoding
 
 Batch-1 greedy decoding of siso-1.5b on an M4 Pro (`results/1.5b/hybrid/spec_hybrid.csv`, 16 WikiText-103
 prompts x 128 tokens; mlx-lm = the mlx-lm Mamba-3 port, pipelined, from `results/1.5b/kernels_baseline.csv`):

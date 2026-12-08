@@ -72,6 +72,7 @@ from mamba3 import statecodec as SC
 
 F32 = mx.float32
 MAGIC = b"M3SG1"
+HEADER = struct.Struct("<II")              # tokens, length of the state-codec body
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,7 @@ class Segment:
         return [a for st in self.state for a in st.arrays()] + list(self.logdec) + list(self.lead)
 
 
-def _pending(cfg, p: dict, prefix: str, k: mx.array, v: mx.array) -> mx.array:
+def _pending(p: dict, prefix: str, k: mx.array, v: mx.array) -> mx.array:
     """The open trapezoid write of a state: sum over ranks of (v * mimo_x[r]) k_r^T, (B, H, P, N)
     (outer_prev in M.mixer_step)."""
     v_r = M.up(v.astype(F32), M.mimo_proj(p, prefix, "x"), 1)                 # (B, R, H, P)
@@ -130,7 +131,7 @@ def segment(cfg, p: dict, ids, base: M.Cache | None = None, prec: M.Precision = 
         ld = ((1 - mx.sigmoid(seen[i]["trap"].astype(F32))) * dt)[:, 0]
         dec = mx.exp(la)[..., None, None]
         th0 = s0.angle.astype(F32)
-        own = s1.ssm.astype(F32) - dec * (s0.ssm.astype(F32) + ld[..., None, None] * _pending(c, p, pre, s0.k, s0.v))
+        own = s1.ssm.astype(F32) - dec * (s0.ssm.astype(F32) + ld[..., None, None] * _pending(p, pre, s0.k, s0.v))
         layers.append(M.LayerState(angle=s1.angle.astype(F32) - th0, ssm=M.rotate(c, own, -th0[:, :, None, :]),
                                    k=M.rotate(c, s1.k.astype(F32), -th0[:, None]), v=s1.v.astype(F32)))
         logdec.append(la)
@@ -140,12 +141,12 @@ def segment(cfg, p: dict, ids, base: M.Cache | None = None, prec: M.Precision = 
     return seg, cache
 
 
-def _after(cfg, p: dict, i: int, a: M.LayerState, a_is_cache: bool, e: M.LayerState, la: mx.array, ld: mx.array):
+def _after(cfg, p: dict, i: int, a: M.LayerState, e: M.LayerState, la: mx.array, ld: mx.array):
     """Fields of (a followed by the span e) for layer i, in a's frame. fp32."""
     c, pre = cfg.layer(i), f"backbone.layers.{i}.mixer"
     th = a.angle.astype(F32)
     dec = mx.exp(la)[..., None, None]
-    ssm = (dec * (a.ssm.astype(F32) + ld[..., None, None] * _pending(c, p, pre, a.k, a.v))
+    ssm = (dec * (a.ssm.astype(F32) + ld[..., None, None] * _pending(p, pre, a.k, a.v))
            + M.rotate(c, e.ssm.astype(F32), th[:, :, None, :]))
     return th + e.angle.astype(F32), ssm, M.rotate(c, e.k.astype(F32), th[:, None]), e.v.astype(F32)
 
@@ -155,7 +156,7 @@ def append(cfg, p: dict, cache: M.Cache, seg: Segment) -> M.Cache:
     model. Exact in layer 0; see the module docstring for the rest. Keeps the dtypes of `cache`."""
     out = []
     for i, (st, e, la, ld) in enumerate(zip(cache, seg.state, seg.logdec, seg.lead)):
-        angle, ssm, k, v = _after(cfg, p, i, st, True, e, la, ld)
+        angle, ssm, k, v = _after(cfg, p, i, st, e, la, ld)
         out.append(M.LayerState(angle=angle.astype(st.angle.dtype), ssm=ssm.astype(st.ssm.dtype),
                                 k=k.astype(st.k.dtype), v=v.astype(st.v.dtype)))
     return tuple(out)
@@ -165,7 +166,7 @@ def join(cfg, p: dict, a: Segment, b: Segment) -> Segment:
     """The segment of span a followed by span b: append(append(c, a), b) == append(c, join(a, b))."""
     layers = []
     for i, (sa, sb, la, ld) in enumerate(zip(a.state, b.state, b.logdec, b.lead)):
-        layers.append(M.LayerState(*_after(cfg, p, i, sa, False, sb, la, ld)))
+        layers.append(M.LayerState(*_after(cfg, p, i, sa, sb, la, ld)))
     return Segment(tuple(layers), tuple(x + y for x, y in zip(a.logdec, b.logdec)), a.lead, a.tokens + b.tokens)
 
 
@@ -176,14 +177,14 @@ def pack(seg: Segment, gain: np.ndarray, **codec) -> bytes:
         raise ValueError("pack takes one sequence (batch 1)")
     body = SC.encode(seg.state, gain, **codec)
     small = np.stack([np.array(x[0], dtype=np.float32) for x in (*seg.logdec, *seg.lead)]).tobytes()
-    return MAGIC + struct.pack("<II", seg.tokens, len(body)) + body + small
+    return MAGIC + HEADER.pack(seg.tokens, len(body)) + body + small
 
 
 def unpack(blob: bytes) -> Segment:
     if blob[:len(MAGIC)] != MAGIC:
         raise ValueError("not a segment blob")
-    tokens, n = struct.unpack_from("<II", blob, len(MAGIC))
-    o = len(MAGIC) + 8
+    tokens, n = HEADER.unpack_from(blob, len(MAGIC))
+    o = len(MAGIC) + HEADER.size
     state = SC.decode(blob[o:o + n])
     L = len(state)
     small = np.frombuffer(blob[o + n:], dtype=np.float32).reshape(2 * L, 1, -1)

@@ -7,8 +7,11 @@ columns share a scale and a bias. Fake quant = mx.dequantize(mx.quantize(w)).
 
 from __future__ import annotations
 
+import json
 import math
+import shutil
 from dataclasses import replace
+from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
@@ -617,9 +620,6 @@ def save_qparams(path, params: dict, meta: dict | None = None) -> None:
     """Save a params dict with QWeights (wq / scales / biases + bits, group size and shape in
     qmeta.json) to a directory: weights.safetensors, qmeta.json, and config.json copied from the
     source model's directory when meta has "model"."""
-    from pathlib import Path
-    import json
-    import shutil
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
     flat, qmeta = {}, {}
@@ -637,14 +637,13 @@ def save_qparams(path, params: dict, meta: dict | None = None) -> None:
             shutil.copy(src, path / "config.json")
 
 
-def load_qparams(path, cfg) -> dict:
+def load_qparams(path) -> dict:
     """Inverse of save_qparams; the tied lm_head points at the embedding."""
-    from pathlib import Path
-    import json
     path = Path(path)
     flat = mx.load(str(path / "weights.safetensors"))
     qmeta = json.loads((path / "qmeta.json").read_text())["weights"]
-    p = {k: v for k, v in flat.items() if not any(k == q + s for q in qmeta for s in (".wq", ".scales", ".biases"))}
+    packed = {q + s for q in qmeta for s in (".wq", ".scales", ".biases")}
+    p = {k: v for k, v in flat.items() if k not in packed}
     for k, m in qmeta.items():
         p[k] = M.QWeight(flat[k + ".wq"], flat[k + ".scales"], flat[k + ".biases"], m["group_size"], m["bits"], tuple(m["shape"]))
     p["lm_head.weight"] = p[EMB]

@@ -31,7 +31,7 @@ from eval.common import windows, write_csv, write_json
 from eval.spec_decode import quality
 import eval.spec_decode as SD
 from mamba3 import model as M
-from mamba3.demo import greedy_stream
+from mamba3.generate import greedy_stream
 from mamba3.quant import quantize_params
 from mamba3.speculative import HybridSpecDecoder
 
