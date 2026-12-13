@@ -1,0 +1,23 @@
+% Method figures (schematics). Copy the PDFs into figures/ or adjust the paths.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_method_compression.pdf}
+  \caption{Compressing the recurrent state.
+  (a)~Each write rounds the updated state $\tilde S_t$ with a $b$-bit quantizer $Q_b$; the recurrence then carries the error forward with the decay $\alpha_t$, so its variance grows with $g = 1/(1-\alpha^2)$. Error feedback (dashed) adds the previous step's residual $r_{t-1}$ before rounding.
+  (b)~Heads are ranked by their mean error gain $\bar g_h$ and receive $b_h = b_0 + \tfrac12\log_2\bar g_h$ bits; the deployed kernel stores the fastest-decaying 40\% in int4 and the rest in int8.
+  (c)~A stored state is transform-coded per head: SVD components receive bits according to their singular value and the head's gain, and components below the minimum width are dropped.
+  (d)~A document recorded once after a warm preamble $G$ becomes a segment that is appended to any context with Eq.~\eqref{eq:compose}, without a forward pass over the document.}
+  \label{fig:method-compression}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_method_decode.pdf}
+  \caption{Increasing decode throughput.
+  (a)~The op-by-op mixer step writes its intermediates to device memory; the fused kernel performs everything between the input and output projections in one kernel per layer.
+  (b)~Prefill splits the prompt into chunks, computes each chunk's masked products on the GPU's matrix units, and carries the state between chunks.
+  (c)~The certified head estimates each logit from an 8-bit head with an error bound $b_j$; tokens whose upper bound lies below the best lower bound are discarded, and the rest are rescored in bf16.
+  (d)~In each speculative round, drafts come from prompt lookup or the 187M model; the 1.5B target verifies them in one pass of the multi-token decode kernel, emits the matching prefix and its own next token, and rebuilds its state at the last accepted token.}
+  \label{fig:method-decode}
+\end{figure}

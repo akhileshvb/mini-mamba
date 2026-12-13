@@ -1,0 +1,79 @@
+{
+  "meta": {
+    "model": "siso-1.5b",
+    "precision": "native_bf16",
+    "lm_eval": "0.4.13",
+    "num_fewshot": 0,
+    "limit": null,
+    "max_len": 2048,
+    "seconds": 3033,
+    "n_samples": {
+      "lambada_openai": {
+        "original": 5153,
+        "effective": 5153
+      },
+      "hellaswag": {
+        "original": 10042,
+        "effective": 10042
+      },
+      "piqa": {
+        "original": 1838,
+        "effective": 1838
+      },
+      "arc_easy": {
+        "original": 2376,
+        "effective": 2376
+      },
+      "arc_challenge": {
+        "original": 1172,
+        "effective": 1172
+      },
+      "winogrande": {
+        "original": 1267,
+        "effective": 1267
+      }
+    }
+  },
+  "results": {
+    "lambada_openai": {
+      "sample_len": 5153,
+      "perplexity,none": 11.342196827376053,
+      "perplexity_stderr,none": 0.35945017433411225,
+      "acc,none": 0.48321366194449833,
+      "acc_stderr,none": 0.006962050788037306
+    },
+    "hellaswag": {
+      "sample_len": 10042,
+      "acc,none": 0.4684325831507668,
+      "acc_stderr,none": 0.0049798268294006295,
+      "acc_norm,none": 0.616211909978092,
+      "acc_norm_stderr,none": 0.004853134271547404
+    },
+    "piqa": {
+      "sample_len": 1838,
+      "acc,none": 0.7388465723612623,
+      "acc_stderr,none": 0.010248738649935658,
+      "acc_norm,none": 0.750272034820457,
+      "acc_norm_stderr,none": 0.010099232969867361
+    },
+    "arc_easy": {
+      "sample_len": 2376,
+      "acc,none": 0.7382154882154882,
+      "acc_stderr,none": 0.009020523527210056,
+      "acc_norm,none": 0.6687710437710438,
+      "acc_norm_stderr,none": 0.009657641311350737
+    },
+    "arc_challenge": {
+      "sample_len": 1172,
+      "acc,none": 0.4061433447098976,
+      "acc_stderr,none": 0.014351656690097877,
+      "acc_norm,none": 0.41723549488054607,
+      "acc_norm_stderr,none": 0.014409825518403108
+    },
+    "winogrande": {
+      "sample_len": 1267,
+      "acc,none": 0.6077348066298343,
+      "acc_stderr,none": 0.013722400462000807
+    }
+  }
+}

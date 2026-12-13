@@ -210,6 +210,26 @@ def ngram_draft(ctx: list[int], max_len: int, ngram_max: int = 4, ngram_min: int
     return []
 
 
+class LoopGuard:
+    """Stops greedy decoding once it loops: fed the output as it grows, it reports the first token
+    that completes a span of n tokens already present earlier in the output."""
+
+    def __init__(self, n: int):
+        self.n, self.tokens, self.seen = n, [], set()
+
+    def feed(self, new) -> int | None:
+        """Append `new`; returns the index in `new` of the token that completes a repeat (the tokens
+        after it are not appended), or None."""
+        for i, t in enumerate(new):
+            self.tokens.append(int(t))
+            if len(self.tokens) >= self.n:
+                span = tuple(self.tokens[-self.n:])
+                if span in self.seen:
+                    return i
+                self.seen.add(span)
+        return None
+
+
 def prepare_draft(draft: dict) -> tuple[dict, mx.array]:
     """The draft model as HybridSpecDecoder runs it best: 8-bit weights, a 4-bit lm_head (the
     largest matrix, read every draft step), and the bf16 lm_head rows for exact top-8 rescoring.
@@ -335,15 +355,19 @@ class HybridSpecDecoder:
         return Context(cache, dcache, tokens)
 
     def generate(self, prompt: np.ndarray, n_new: int, on_tokens=None, context: Context | None = None,
-                 stop: tuple[int, ...] = ()) -> Result:
+                 stop: tuple[int, ...] = (), loop_stop: int = 0) -> Result:
         """Greedy-decode n_new tokens after `prompt`.
 
         on_tokens(tokens, source) streams the output; source is "target" (the target's own token),
         "ngram" or "draft" (accepted draft tokens). context: states after text already read (see
         `read`); the prompt continues it, and the n-gram lookup searches it too. Generation ends
-        after n_new tokens or at the first token in `stop` (which is kept)."""
+        after n_new tokens, at the first token in `stop` (which is kept), or with loop_stop > 0 at the
+        first token that completes a loop_stop-token span already in the output (LoopGuard; kept)."""
         cache, dcache, tok, history = self._read_both(prompt, context)
         out, accepted, drafted_per_round, t0 = [tok.item()], [], [], time.perf_counter()
+        guard = LoopGuard(loop_stop) if loop_stop else None
+        if guard:
+            guard.feed(out)
         self.stats = {"ngram_rounds": 0, "model_rounds": 0, "cert_fallback": 0}   # read by the evals
         if on_tokens:
             on_tokens(out[:], "target")
@@ -370,6 +394,8 @@ class HybridSpecDecoder:
                 new, a = new[:hit + 1], min(a, hit + 1)
             new = new[:n_new - len(out)]         # the last round may verify past n_new
             a = min(a, len(new))
+            if guard and (loop := guard.feed(new)) is not None:
+                hit, new, a = loop, new[:loop + 1], min(a, loop + 1)
             out += new
             accepted.append(a)
             drafted_per_round.append(len(drafts))

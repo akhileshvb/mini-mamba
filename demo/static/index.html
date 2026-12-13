@@ -91,7 +91,13 @@
 
   <!-- generate -->
   <section id="tab-generate" class="card">
-    <textarea id="prompt" rows="3" placeholder="Type anything (the model continues your text)"></textarea>
+    <textarea id="prompt" rows="3" placeholder="Ask a question, or turn answer mode off and type text for the model to continue"></textarea>
+    <div class="row" style="margin-top:8px">
+      <label title="This is a base model: it continues text rather than answering. Answer mode asks your text as
+'Question: … Answer:' and stops at the end of the answer, or when it starts repeating itself; both sides alike.">
+        <input type="checkbox" id="answer" checked> answer mode: send as “Question: … Answer:”, stop at the end of the answer or when it repeats</label>
+    </div>
+    <div class="chips" id="questions"></div>
     <div class="chips" id="examples"></div>
   </section>
 
@@ -104,10 +110,8 @@
     <textarea id="doctext" rows="6" style="margin-top:10px" placeholder="Pick a sample, choose a file, or paste any long text here"></textarea>
     <div class="row">
       <button class="primary" id="readdoc">Read document</button>
-      <button class="secondary" id="naiveread" disabled>Also read it with the naive model</button>
       <span class="status" id="docstatus" style="padding:0"></span>
     </div>
-    <div class="bar hidden" id="docbar"><div></div></div>
     <div class="docstats hidden" id="docstats"></div>
     <div id="askbox" class="hidden" style="margin-top:14px">
       <textarea id="question" rows="2" placeholder="Continue the document, e.g. a question and 'Answer:'"></textarea>
@@ -180,7 +184,8 @@ let info = null, mode = "generate", docName = null, replayTimers = [], running =
 // ---------- setup ----------
 fetch("/api/info").then(r => r.json()).then(i => {
   info = i;
-  for (const ex of i.examples) chip($("examples"), ex, () => { $("prompt").value = ex; });
+  for (const q of i.questions) chip($("questions"), q, () => { $("prompt").value = q; $("answer").checked = true; });
+  for (const ex of i.examples) chip($("examples"), ex, () => { $("prompt").value = ex; $("answer").checked = false; });
   for (const d of i.documents) $("docpick").add(new Option(d.title, d.name));
   $("docpick").add(new Option("(your own text)", ""));
   pickDocument();
@@ -211,12 +216,12 @@ $("docfile").onchange = async (e) => {
 $("doctext").oninput = () => { $("docpick").value = ""; };
 $("readdoc").onclick = async () => {
   const name = $("docpick").value || "pasted";
-  setError(""); $("docstatus").textContent = "reading with the optimized model…"; $("readdoc").disabled = true;
+  setError(""); $("docstatus").textContent = "reading with both models…"; $("readdoc").disabled = true;
   try {
     await stream("/api/document", {name, text: $("doctext").value}, ev => {
       if (ev.type !== "document") return;
       docName = ev.name; showDoc(ev);
-      $("askbox").classList.remove("hidden"); $("naiveread").disabled = false;
+      $("askbox").classList.remove("hidden");
       const sample = info.documents.find(x => x.name === name);
       const sugg = sample ? sample.suggestions : [info.default_suggestion];
       $("suggestions").innerHTML = "";
@@ -227,32 +232,15 @@ $("readdoc").onclick = async () => {
   $("docstatus").textContent = ""; $("readdoc").disabled = false;
 };
 function showDoc(d) {
-  const naive = `${d.naive_read_estimated ? "≈ " : ""}${fmtTime(d.naive_read_s)}` +
-    (d.naive_read_estimated ? ` <span>(estimated at ${d.naive_ms_per_token.toFixed(0)} ms per token)</span>` : "");
   $("docstats").innerHTML = `
     <div><b>${d.tokens.toLocaleString()}</b>tokens</div>
-    <div><b>${fmtTime(d.fast_read_s)}</b>optimized reading (chunked scan kernels)</div>
-    <div><b>${naive}</b>naive reading (one token at a time)</div>
+    <div><b>${fmtTime(d.fast_read_s)}</b>optimized reading (fused chunked-scan kernels, 4-bit 1.5B + 187M draft)</div>
+    <div><b>${fmtTime(d.naive_read_s)}</b>naive reading (the same chunked scan, op by op, fp32)</div>
     <div><b>${d.state_mb.toFixed(1)} MB</b>model state after the document (fixed size, any length)</div>
-    <div><b>${d.checkpoint_mb.toFixed(2)} MB</b>saved checkpoint of that state (${(d.state_mb / d.checkpoint_mb).toFixed(0)}× smaller); every question starts from it</div>`;
+    <div><b>${d.checkpoint_mb.toFixed(2)} MB</b>saved checkpoint of that state (${(d.state_mb / d.checkpoint_mb).toFixed(0)}× smaller,
+      encoded in ${fmtTime(d.checkpoint_s)}); every question starts from it</div>`;
   $("docstats").classList.remove("hidden");
 }
-$("naiveread").onclick = async () => {
-  setError(""); $("naiveread").disabled = true; $("readdoc").disabled = true; $("stop").disabled = false;
-  $("docbar").classList.remove("hidden"); running = true;
-  try {
-    await stream("/api/naive_read", {name: docName}, ev => {
-      if (ev.type === "cancelled") $("docstatus").textContent = "stopped";
-      if (ev.type === "progress") {
-        $("docbar").firstElementChild.style.width = (100 * ev.read / ev.total) + "%";
-        $("docstatus").textContent = `naive model reading: ${ev.read} / ${ev.total} tokens, ${fmtTime(ev.t)} ` +
-          `(Stop to estimate the rest)`;
-      } else if (ev.type === "document") showDoc(ev);
-    });
-  } catch (err) { setError(err.message); }
-  $("docbar").classList.add("hidden"); $("docstatus").textContent = "";
-  $("readdoc").disabled = false; $("stop").disabled = true; running = false;
-};
 
 // ---------- generation ----------
 $("run").onclick = run;
@@ -262,14 +250,17 @@ $("stop").onclick = () => fetch("/api/stop", {method: "POST"});
 async function run() {
   if (running) return;
   if (mode === "document" && !docName) { setError("Read a document first."); return; }
-  const prompt = mode === "document" ? $("question").value : $("prompt").value;
+  const answer = mode === "generate" && $("answer").checked;
+  const prompt = mode === "document" ? $("question").value
+    : answer ? `Question: ${$("prompt").value.trim()}\nAnswer:` : $("prompt").value;
   const sys = $("systems").value === "both" ? ["fast", "naive"] : [$("systems").value];
   reset(prompt);
   running = true; $("run").disabled = true; $("stop").disabled = false;
   const fastEvents = [], done = {};
   let quality = null, naiveStarted = false;
   try {
-    await stream("/api/generate", {prompt, max_tokens: +$("ntok").value, stop_newline: $("stopnl").checked,
+    await stream("/api/generate", {prompt, max_tokens: +$("ntok").value, stop_newline: answer || $("stopnl").checked,
+                                   stop_loops: answer,
                                    systems: sys, document: mode === "document" ? docName : null}, ev => {
       if (ev.type === "begin") $(ev.system + "-status").textContent = ev.system === "fast" && sys.length > 1
           ? "measuring… (shown on the naive run's clock)" : "running…";
@@ -352,7 +343,9 @@ function summarize(done, q, sys) {
   const x = done.naive.gen_s / done.naive.tokens / (done.fast.gen_s / done.fast.tokens);
   const total = done.naive.total_s / done.fast.total_s;
   $("speedup").textContent = `${x.toFixed(1)}× faster generation`;
+  const k = info && info.strong_baseline_ratio;
   const cells = [
+    ...(k ? [[`${(x / k).toFixed(1)}× vs a tuned baseline`, `bf16 with fused kernels, compiled steps (it decodes ${k.toFixed(2)}× faster than the naive side; measured in results/1.5b/naive_baseline)`]] : []),
     [`${done.naive.tok_per_s.toFixed(0)} → ${done.fast.tok_per_s.toFixed(0)} tokens/s`, "generation speed, naive → optimized"],
     [`${fmtTime(done.naive.total_s)} → ${fmtTime(done.fast.total_s)}`, `whole request including reading the prompt (${total.toFixed(1)}×)`],
   ];

@@ -1,0 +1,1090 @@
+{
+  "meta": {
+    "model": "mimo-1.5b",
+    "prec": "native_bf16_kernels",
+    "document_tokens": 512,
+    "preamble_tokens": 1024,
+    "recall": "tokens 96..256 of a document after re-reading its first 96",
+    "unseen": "256 tokens of new text right after the context"
+  },
+  "decay": [
+    {
+      "prefix": "blank state",
+      "survive_ratio_median": 0.4136047661304474,
+      "survive_ratio_p10": 0.14411592483520508,
+      "survive_ratio_p90": 1.1206501722335815,
+      "logdec_ratio_median": 1.55913507938385
+    },
+    {
+      "prefix": "BOS",
+      "survive_ratio_median": 0.4230066239833832,
+      "survive_ratio_p10": 0.16614775359630585,
+      "survive_ratio_p90": 1.193479061126709,
+      "logdec_ratio_median": 1.5135700702667236
+    },
+    {
+      "prefix": "64-token prefix",
+      "survive_ratio_median": 0.8744897842407227,
+      "survive_ratio_p10": 0.39390403032302856,
+      "survive_ratio_p90": 1.9206578731536865,
+      "logdec_ratio_median": 1.0915772914886475,
+      "other_text_p10": 0.8584429025650024,
+      "other_text_p90": 1.3285348415374756
+    },
+    {
+      "prefix": "256-token prefix",
+      "survive_ratio_median": 1.224108338356018,
+      "survive_ratio_p10": 0.6263740062713623,
+      "survive_ratio_p90": 2.554760217666626,
+      "logdec_ratio_median": 0.8650741577148438,
+      "other_text_p10": 0.9536290168762207,
+      "other_text_p90": 1.3533647060394287
+    },
+    {
+      "prefix": "512-token prefix",
+      "survive_ratio_median": 1.3658987283706665,
+      "survive_ratio_p10": 0.7230895161628723,
+      "survive_ratio_p90": 2.7871756553649902,
+      "logdec_ratio_median": 0.7855169773101807,
+      "other_text_p10": 0.9850385785102844,
+      "other_text_p90": 1.4692386388778687
+    },
+    {
+      "prefix": "1024-token prefix",
+      "survive_ratio_median": 1.6153472661972046,
+      "survive_ratio_p10": 0.8842663764953613,
+      "survive_ratio_p90": 3.4626853466033936,
+      "logdec_ratio_median": 0.6292054653167725,
+      "other_text_p10": 0.8585838079452515,
+      "other_text_p90": 1.16432523727417
+    },
+    {
+      "prefix": "2048-token prefix",
+      "survive_ratio_median": 1.4904186725616455,
+      "survive_ratio_p10": 0.9005947113037109,
+      "survive_ratio_p90": 2.767284870147705,
+      "logdec_ratio_median": 0.7027673721313477,
+      "other_text_p10": 0.6596982479095459,
+      "other_text_p90": 1.2336243391036987
+    },
+    {
+      "prefix": "4096-token prefix",
+      "survive_ratio_median": 1.0,
+      "survive_ratio_p10": 1.0,
+      "survive_ratio_p90": 1.0,
+      "logdec_ratio_median": 1.0,
+      "other_text_p10": 0.4146322011947632,
+      "other_text_p90": 1.1340229511260986
+    }
+  ],
+  "quality": [
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "true (run the model)",
+      "recall_nll": 0.9647572934627533,
+      "recall_top1": 0.762890636920929,
+      "recall_nll_earlier": 1.214469313621521,
+      "recall_nll_last": 0.7150452733039856,
+      "unseen_nll": 2.050628185272217,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        1.2145,
+        0.715
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "preamble only",
+      "recall_nll": 2.66180956363678,
+      "recall_top1": 0.4703125059604645,
+      "recall_nll_earlier": 2.5882973670959473,
+      "recall_nll_last": 2.7353217601776123,
+      "unseen_nll": 2.6467459201812744,
+      "unseen_kl": 0.6142387986183167,
+      "recall_nll_per_doc": [
+        2.5883,
+        2.7353
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "last document only",
+      "recall_nll": 1.529440551996231,
+      "recall_top1": 0.673046886920929,
+      "recall_nll_earlier": 2.4431533813476562,
+      "recall_nll_last": 0.6157277226448059,
+      "unseen_nll": 2.1002750396728516,
+      "unseen_kl": 0.038580991327762604,
+      "recall_nll_per_doc": [
+        2.4432,
+        0.6157
+      ],
+      "earlier_kept": 0.10564930988359153
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "state average (soup)",
+      "recall_nll": 1.7842885851860046,
+      "recall_top1": 0.598828136920929,
+      "recall_nll_earlier": 1.733896255493164,
+      "recall_nll_last": 1.8346809148788452,
+      "unseen_nll": 2.1119935512542725,
+      "unseen_kl": 0.06555744260549545,
+      "recall_nll_per_doc": [
+        1.7339,
+        1.8347
+      ],
+      "earlier_kept": 0.621912698202656
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 1.6559570729732513,
+      "recall_top1": 0.6519531309604645,
+      "recall_nll_earlier": 2.497117757797241,
+      "recall_nll_last": 0.8147963881492615,
+      "unseen_nll": 2.137667417526245,
+      "unseen_kl": 0.07957615703344345,
+      "recall_nll_per_doc": [
+        2.4971,
+        0.8148
+      ],
+      "earlier_kept": 0.0663690110768315
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "warm segment",
+      "recall_nll": 1.0045091807842255,
+      "recall_top1": 0.7542968988418579,
+      "recall_nll_earlier": 1.3146004676818848,
+      "recall_nll_last": 0.6944178938865662,
+      "unseen_nll": 2.0736119747161865,
+      "unseen_kl": 0.01662948541343212,
+      "recall_nll_per_doc": [
+        1.3146,
+        0.6944
+      ],
+      "earlier_kept": 0.9271152210008152
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "blank segment (published composition)",
+      "recall_nll": 1.1626710444688797,
+      "recall_top1": 0.7445312738418579,
+      "recall_nll_earlier": 1.9520845413208008,
+      "recall_nll_last": 0.3732575476169586,
+      "unseen_nll": 2.1119439601898193,
+      "unseen_kl": 0.06339028477668762,
+      "recall_nll_per_doc": [
+        1.9521,
+        0.3733
+      ],
+      "earlier_kept": 0.4630949442080159
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "BOS segment",
+      "recall_nll": 1.106655403971672,
+      "recall_top1": 0.7574218809604645,
+      "recall_nll_earlier": 1.8632789850234985,
+      "recall_nll_last": 0.3500318229198456,
+      "unseen_nll": 2.1114163398742676,
+      "unseen_kl": 0.06319490820169449,
+      "recall_nll_per_doc": [
+        1.8633,
+        0.35
+      ],
+      "earlier_kept": 0.5277358984181967
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 2,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 1.003096491098404,
+      "recall_top1": 0.756640613079071,
+      "recall_nll_earlier": 1.3163961172103882,
+      "recall_nll_last": 0.6897968649864197,
+      "unseen_nll": 2.09944748878479,
+      "unseen_kl": 0.049490153789520264,
+      "recall_nll_per_doc": [
+        1.3164,
+        0.6898
+      ],
+      "earlier_kept": 0.9258081800476463
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "true (run the model)",
+      "recall_nll": 1.6381074637174606,
+      "recall_top1": 0.6275390684604645,
+      "recall_nll_earlier": 1.9618593454360962,
+      "recall_nll_last": 0.666851818561554,
+      "unseen_nll": 2.2408719062805176,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        2.1206,
+        2.0596,
+        1.7054,
+        0.6669
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "preamble only",
+      "recall_nll": 2.547546625137329,
+      "recall_top1": 0.48164063692092896,
+      "recall_nll_earlier": 2.594714562098185,
+      "recall_nll_last": 2.4060428142547607,
+      "unseen_nll": 2.802579879760742,
+      "unseen_kl": 0.5754127502441406,
+      "recall_nll_per_doc": [
+        2.6755,
+        2.5828,
+        2.5258,
+        2.406
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "last document only",
+      "recall_nll": 2.0288814902305603,
+      "recall_top1": 0.5691406354308128,
+      "recall_nll_earlier": 2.5042409102121987,
+      "recall_nll_last": 0.6028032302856445,
+      "unseen_nll": 2.3066723346710205,
+      "unseen_kl": 0.0644800066947937,
+      "recall_nll_per_doc": [
+        2.5646,
+        2.4794,
+        2.4687,
+        0.6028
+      ],
+      "earlier_kept": 0.142961058870902
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "state average (soup)",
+      "recall_nll": 2.2254976630210876,
+      "recall_top1": 0.5222656279802322,
+      "recall_nll_earlier": 2.266429901123047,
+      "recall_nll_last": 2.10270094871521,
+      "unseen_nll": 2.412853717803955,
+      "unseen_kl": 0.1884250044822693,
+      "recall_nll_per_doc": [
+        2.289,
+        2.2583,
+        2.252,
+        2.1027
+      ],
+      "earlier_kept": 0.5187358061242383
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 2.15206341445446,
+      "recall_top1": 0.5498046949505806,
+      "recall_nll_earlier": 2.5761378606160483,
+      "recall_nll_last": 0.879840075969696,
+      "unseen_nll": 2.372394561767578,
+      "unseen_kl": 0.10393241047859192,
+      "recall_nll_per_doc": [
+        2.6303,
+        2.5807,
+        2.5174,
+        0.8798
+      ],
+      "earlier_kept": 0.029353793716226442
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment",
+      "recall_nll": 1.47293321788311,
+      "recall_top1": 0.6556640714406967,
+      "recall_nll_earlier": 1.7128152052561443,
+      "recall_nll_last": 0.7532872557640076,
+      "unseen_nll": 2.27886962890625,
+      "unseen_kl": 0.05658750981092453,
+      "recall_nll_per_doc": [
+        1.9981,
+        1.6519,
+        1.4884,
+        0.7533
+      ],
+      "earlier_kept": 1.3935246698186392
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "blank segment (published composition)",
+      "recall_nll": 1.7915196046233177,
+      "recall_top1": 0.6148437634110451,
+      "recall_nll_earlier": 2.2651435931523642,
+      "recall_nll_last": 0.3706476390361786,
+      "unseen_nll": 2.2962231636047363,
+      "unseen_kl": 0.06832970678806305,
+      "recall_nll_per_doc": [
+        2.5027,
+        2.4075,
+        1.8852,
+        0.3706
+      ],
+      "earlier_kept": 0.5207683531220605
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "BOS segment",
+      "recall_nll": 1.7503314167261124,
+      "recall_top1": 0.6210937649011612,
+      "recall_nll_earlier": 2.2120062907536826,
+      "recall_nll_last": 0.3653067946434021,
+      "unseen_nll": 2.2968993186950684,
+      "unseen_kl": 0.07174831628799438,
+      "recall_nll_per_doc": [
+        2.4936,
+        2.4182,
+        1.7242,
+        0.3653
+      ],
+      "earlier_kept": 0.6047327433959486
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, other preamble text (64 tokens)",
+      "recall_nll": 1.5848568379878998,
+      "recall_top1": 0.6410156339406967,
+      "recall_nll_earlier": 1.9517606496810913,
+      "recall_nll_last": 0.4841454029083252,
+      "unseen_nll": 2.291321277618408,
+      "unseen_kl": 0.07554600387811661,
+      "recall_nll_per_doc": [
+        2.3838,
+        2.1603,
+        1.3112,
+        0.4841
+      ],
+      "earlier_kept": 1.0159573556306751
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, other preamble text (256 tokens)",
+      "recall_nll": 1.4867743104696274,
+      "recall_top1": 0.6578125059604645,
+      "recall_nll_earlier": 1.7716988722483318,
+      "recall_nll_last": 0.6320006251335144,
+      "unseen_nll": 2.3053507804870605,
+      "unseen_kl": 0.08495575934648514,
+      "recall_nll_per_doc": [
+        2.1984,
+        1.845,
+        1.2717,
+        0.632
+      ],
+      "earlier_kept": 1.3004802175618313
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 1.4851155132055283,
+      "recall_top1": 0.6572265774011612,
+      "recall_nll_earlier": 1.7327160835266113,
+      "recall_nll_last": 0.742313802242279,
+      "unseen_nll": 2.2767417430877686,
+      "unseen_kl": 0.06051095202565193,
+      "recall_nll_per_doc": [
+        2.0618,
+        1.7244,
+        1.412,
+        0.7423
+      ],
+      "earlier_kept": 1.3620784910616217
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, other preamble text (2048 tokens)",
+      "recall_nll": 1.6506965458393097,
+      "recall_top1": 0.629101574420929,
+      "recall_nll_earlier": 1.9579915205637615,
+      "recall_nll_last": 0.7288116216659546,
+      "unseen_nll": 2.2953133583068848,
+      "unseen_kl": 0.04963422939181328,
+      "recall_nll_per_doc": [
+        2.2737,
+        2.0385,
+        1.5618,
+        0.7288
+      ],
+      "earlier_kept": 1.0061117057590756
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, stored with the codec (theta=0.001)",
+      "recall_nll": 1.4750814139842987,
+      "recall_top1": 0.6556640714406967,
+      "recall_nll_earlier": 1.7151609659194946,
+      "recall_nll_last": 0.7548427581787109,
+      "unseen_nll": 2.2780752182006836,
+      "unseen_kl": 0.05687576159834862,
+      "recall_nll_per_doc": [
+        1.9996,
+        1.653,
+        1.4929,
+        0.7548
+      ],
+      "mb_per_document": 3.99924025,
+      "earlier_kept": 1.3898180389786143
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 4,
+      "method": "warm segment, stored with the codec (theta=0.003)",
+      "recall_nll": 1.4770067483186722,
+      "recall_top1": 0.6552734524011612,
+      "recall_nll_earlier": 1.7178503672281902,
+      "recall_nll_last": 0.7544758915901184,
+      "unseen_nll": 2.2802205085754395,
+      "unseen_kl": 0.05712202563881874,
+      "recall_nll_per_doc": [
+        1.9991,
+        1.6555,
+        1.4989,
+        0.7545
+      ],
+      "mb_per_document": 3.07622053125,
+      "earlier_kept": 1.3855684077234902
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "true (run the model)",
+      "recall_nll": 2.26433028280735,
+      "recall_top1": 0.5239257961511612,
+      "recall_nll_earlier": 2.4417673519679477,
+      "recall_nll_last": 1.0222707986831665,
+      "unseen_nll": 2.338374137878418,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        2.7501,
+        2.7345,
+        2.3222,
+        2.5395,
+        2.2956,
+        2.2223,
+        2.2282,
+        1.0223
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "preamble only",
+      "recall_nll": 2.5555934607982635,
+      "recall_top1": 0.4829101599752903,
+      "recall_nll_earlier": 2.5666052954537526,
+      "recall_nll_last": 2.478510618209839,
+      "unseen_nll": 2.955052137374878,
+      "unseen_kl": 0.7055824995040894,
+      "recall_nll_per_doc": [
+        2.8444,
+        2.7855,
+        2.388,
+        2.5352,
+        2.4111,
+        2.4621,
+        2.54,
+        2.4785
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "last document only",
+      "recall_nll": 2.261092260479927,
+      "recall_top1": 0.5308593921363354,
+      "recall_nll_earlier": 2.482327699661255,
+      "recall_nll_last": 0.7124441862106323,
+      "unseen_nll": 2.3419740200042725,
+      "unseen_kl": 0.09256643056869507,
+      "recall_nll_per_doc": [
+        2.7532,
+        2.7253,
+        2.3031,
+        2.5237,
+        2.3218,
+        2.3296,
+        2.4196,
+        0.7124
+      ],
+      "earlier_kept": 0.6750959959708145
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "state average (soup)",
+      "recall_nll": 2.3322224020957947,
+      "recall_top1": 0.5097656324505806,
+      "recall_nll_earlier": 2.3351423740386963,
+      "recall_nll_last": 2.3117825984954834,
+      "unseen_nll": 2.533752918243408,
+      "unseen_kl": 0.30280399322509766,
+      "recall_nll_per_doc": [
+        2.5812,
+        2.5482,
+        2.1604,
+        2.3345,
+        2.1658,
+        2.2259,
+        2.33,
+        2.3118
+      ],
+      "earlier_kept": 1.8541071324310587
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 2.411946192383766,
+      "recall_top1": 0.5073242224752903,
+      "recall_nll_earlier": 2.5627427101135254,
+      "recall_nll_last": 1.3563705682754517,
+      "unseen_nll": 2.445587635040283,
+      "unseen_kl": 0.07728402316570282,
+      "recall_nll_per_doc": [
+        2.8018,
+        2.8065,
+        2.3876,
+        2.6259,
+        2.3979,
+        2.4394,
+        2.4802,
+        1.3564
+      ],
+      "earlier_kept": 0.030940795982164003
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "warm segment",
+      "recall_nll": 1.9896031618118286,
+      "recall_top1": 0.5689453184604645,
+      "recall_nll_earlier": 2.1165705578667775,
+      "recall_nll_last": 1.100831389427185,
+      "unseen_nll": 2.3272931575775146,
+      "unseen_kl": 0.13844376802444458,
+      "recall_nll_per_doc": [
+        2.7038,
+        2.6193,
+        2.2117,
+        2.2921,
+        1.9575,
+        1.6192,
+        1.4126,
+        1.1008
+      ],
+      "earlier_kept": 3.6049515477491645
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "blank segment (published composition)",
+      "recall_nll": 2.154596671462059,
+      "recall_top1": 0.551660168915987,
+      "recall_nll_earlier": 2.3830959456307546,
+      "recall_nll_last": 0.555101752281189,
+      "unseen_nll": 2.337597370147705,
+      "unseen_kl": 0.0952003002166748,
+      "recall_nll_per_doc": [
+        2.7574,
+        2.735,
+        2.3016,
+        2.5632,
+        2.2811,
+        2.1178,
+        1.9255,
+        0.5551
+      ],
+      "earlier_kept": 1.4699805579852776
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "BOS segment",
+      "recall_nll": 2.1501433923840523,
+      "recall_top1": 0.549707043915987,
+      "recall_nll_earlier": 2.3774345772606984,
+      "recall_nll_last": 0.5591050982475281,
+      "unseen_nll": 2.3409242630004883,
+      "unseen_kl": 0.10199932008981705,
+      "recall_nll_per_doc": [
+        2.7635,
+        2.7402,
+        2.3104,
+        2.5752,
+        2.294,
+        2.1151,
+        1.8436,
+        0.5591
+      ],
+      "earlier_kept": 1.5153302987129427
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "wiki",
+      "docs": 8,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 1.999896600842476,
+      "recall_top1": 0.5655273534357548,
+      "recall_nll_earlier": 2.1353800296783447,
+      "recall_nll_last": 1.051512598991394,
+      "unseen_nll": 2.3267054557800293,
+      "unseen_kl": 0.13509827852249146,
+      "recall_nll_per_doc": [
+        2.7242,
+        2.6297,
+        2.1972,
+        2.3304,
+        1.9502,
+        1.6346,
+        1.4814,
+        1.0515
+      ],
+      "earlier_kept": 3.4542804353745358
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "true (run the model)",
+      "recall_nll": 3.3611892461776733,
+      "recall_top1": 0.45781251043081284,
+      "recall_nll_earlier": 3.8336894512176514,
+      "recall_nll_last": 1.9436886310577393,
+      "unseen_nll": 4.074869632720947,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        4.1626,
+        3.8839,
+        3.4546,
+        1.9437
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "preamble only",
+      "recall_nll": 4.847584962844849,
+      "recall_top1": 0.3208984434604645,
+      "recall_nll_earlier": 4.899021148681641,
+      "recall_nll_last": 4.693276405334473,
+      "unseen_nll": 4.482111930847168,
+      "unseen_kl": 0.7946373224258423,
+      "recall_nll_per_doc": [
+        4.6205,
+        4.8309,
+        5.2457,
+        4.6933
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "last document only",
+      "recall_nll": 3.9926718175411224,
+      "recall_top1": 0.4126953184604645,
+      "recall_nll_earlier": 4.787699222564697,
+      "recall_nll_last": 1.607589602470398,
+      "unseen_nll": 4.18174934387207,
+      "unseen_kl": 0.2345169484615326,
+      "recall_nll_per_doc": [
+        4.509,
+        4.7113,
+        5.1429,
+        1.6076
+      ],
+      "earlier_kept": 0.10449508484723023
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "state average (soup)",
+      "recall_nll": 4.096657454967499,
+      "recall_top1": 0.36835938692092896,
+      "recall_nll_earlier": 4.139394362767537,
+      "recall_nll_last": 3.968446731567383,
+      "unseen_nll": 4.075899124145508,
+      "unseen_kl": 0.3451921343803406,
+      "recall_nll_per_doc": [
+        3.9494,
+        4.0237,
+        4.4451,
+        3.9684
+      ],
+      "earlier_kept": 0.7130425084716685
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 4.202499628067017,
+      "recall_top1": 0.3931640610098839,
+      "recall_nll_earlier": 4.863660971323649,
+      "recall_nll_last": 2.219015598297119,
+      "unseen_nll": 4.264727592468262,
+      "unseen_kl": 0.3019706606864929,
+      "recall_nll_per_doc": [
+        4.6025,
+        4.7971,
+        5.1913,
+        2.219
+      ],
+      "earlier_kept": 0.03319170681034439
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "warm segment",
+      "recall_nll": 3.428954154253006,
+      "recall_top1": 0.4531250074505806,
+      "recall_nll_earlier": 3.973830461502075,
+      "recall_nll_last": 1.7943252325057983,
+      "unseen_nll": 4.095559597015381,
+      "unseen_kl": 0.08427700400352478,
+      "recall_nll_per_doc": [
+        4.3614,
+        4.0525,
+        3.5076,
+        1.7943
+      ],
+      "earlier_kept": 0.8684531675739791
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "blank segment (published composition)",
+      "recall_nll": 3.861263245344162,
+      "recall_top1": 0.4349609389901161,
+      "recall_nll_earlier": 4.685801188151042,
+      "recall_nll_last": 1.387649416923523,
+      "unseen_nll": 4.209964752197266,
+      "unseen_kl": 0.1935863494873047,
+      "recall_nll_per_doc": [
+        4.5959,
+        4.6712,
+        4.7903,
+        1.3876
+      ],
+      "earlier_kept": 0.20014420019433055
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "BOS segment",
+      "recall_nll": 3.8693071007728577,
+      "recall_top1": 0.43085937947034836,
+      "recall_nll_earlier": 4.693863232930501,
+      "recall_nll_last": 1.3956387042999268,
+      "unseen_nll": 4.215755939483643,
+      "unseen_kl": 0.19475698471069336,
+      "recall_nll_per_doc": [
+        4.6119,
+        4.6896,
+        4.7801,
+        1.3956
+      ],
+      "earlier_kept": 0.19257656205998175
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code",
+      "docs": 4,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 3.34238862991333,
+      "recall_top1": 0.4615234360098839,
+      "recall_nll_earlier": 3.825030962626139,
+      "recall_nll_last": 1.8944616317749023,
+      "unseen_nll": 4.080151557922363,
+      "unseen_kl": 0.08930401504039764,
+      "recall_nll_per_doc": [
+        4.2047,
+        3.7957,
+        3.4747,
+        1.8945
+      ],
+      "earlier_kept": 1.0081275049002332
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "true (run the model)",
+      "recall_nll": 3.3688335716724396,
+      "recall_top1": 0.45781251043081284,
+      "recall_nll_earlier": 3.8514365355173745,
+      "recall_nll_last": 1.9210246801376343,
+      "unseen_nll": 4.091482162475586,
+      "unseen_kl": 0.0,
+      "recall_nll_per_doc": [
+        4.1656,
+        3.9286,
+        3.4601,
+        1.921
+      ],
+      "earlier_kept": 1.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "preamble only",
+      "recall_nll": 5.0474361181259155,
+      "recall_top1": 0.31269531697034836,
+      "recall_nll_earlier": 5.11350949605306,
+      "recall_nll_last": 4.849215984344482,
+      "unseen_nll": 4.836435317993164,
+      "unseen_kl": 1.0417258739471436,
+      "recall_nll_per_doc": [
+        4.9167,
+        5.0044,
+        5.4195,
+        4.8492
+      ],
+      "earlier_kept": 0.0
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "last document only",
+      "recall_nll": 4.010559529066086,
+      "recall_top1": 0.42207032442092896,
+      "recall_nll_earlier": 4.880170504252116,
+      "recall_nll_last": 1.4017266035079956,
+      "unseen_nll": 4.282688617706299,
+      "unseen_kl": 0.24547651410102844,
+      "recall_nll_per_doc": [
+        4.6263,
+        4.799,
+        5.2152,
+        1.4017
+      ],
+      "earlier_kept": 0.18488550115351732
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "state average (soup)",
+      "recall_nll": 4.029540061950684,
+      "recall_top1": 0.3759765774011612,
+      "recall_nll_earlier": 4.082392772038777,
+      "recall_nll_last": 3.8709819316864014,
+      "unseen_nll": 4.101097583770752,
+      "unseen_kl": 0.3437499701976776,
+      "recall_nll_per_doc": [
+        3.9125,
+        3.9557,
+        4.379,
+        3.871
+      ],
+      "earlier_kept": 0.8170024683649242
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "true, minus the earlier documents' decayed state",
+      "recall_nll": 4.246968924999237,
+      "recall_top1": 0.3857421875,
+      "recall_nll_earlier": 4.8934326171875,
+      "recall_nll_last": 2.3075778484344482,
+      "unseen_nll": 4.2903852462768555,
+      "unseen_kl": 0.29014134407043457,
+      "recall_nll_per_doc": [
+        4.6473,
+        4.8225,
+        5.2105,
+        2.3076
+      ],
+      "earlier_kept": 0.174377302855889
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "warm segment",
+      "recall_nll": 3.5348144471645355,
+      "recall_top1": 0.4488281309604645,
+      "recall_nll_earlier": 4.167236248652141,
+      "recall_nll_last": 1.6375490427017212,
+      "unseen_nll": 4.177707672119141,
+      "unseen_kl": 0.13475322723388672,
+      "recall_nll_per_doc": [
+        4.5249,
+        4.2771,
+        3.6997,
+        1.6375
+      ],
+      "earlier_kept": 0.7497769756506586
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "blank segment (published composition)",
+      "recall_nll": 3.8576995730400085,
+      "recall_top1": 0.4359375014901161,
+      "recall_nll_earlier": 4.683045228322347,
+      "recall_nll_last": 1.3816626071929932,
+      "unseen_nll": 4.209074020385742,
+      "unseen_kl": 0.16702252626419067,
+      "recall_nll_per_doc": [
+        4.5928,
+        4.6666,
+        4.7897,
+        1.3817
+      ],
+      "earlier_kept": 0.3410771652599252
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "BOS segment",
+      "recall_nll": 3.8635123670101166,
+      "recall_top1": 0.43242188543081284,
+      "recall_nll_earlier": 4.688522497812907,
+      "recall_nll_last": 1.3884819746017456,
+      "unseen_nll": 4.215258598327637,
+      "unseen_kl": 0.16941186785697937,
+      "recall_nll_per_doc": [
+        4.6072,
+        4.6824,
+        4.7759,
+        1.3885
+      ],
+      "earlier_kept": 0.3367372660133431
+    },
+    {
+      "model": "mimo-1.5b",
+      "scenario": "code after a wiki preamble",
+      "docs": 4,
+      "method": "warm segment, other preamble text (1024 tokens)",
+      "recall_nll": 3.5670819878578186,
+      "recall_top1": 0.4410156384110451,
+      "recall_nll_earlier": 4.2106006145477295,
+      "recall_nll_last": 1.636526107788086,
+      "unseen_nll": 4.179015159606934,
+      "unseen_kl": 0.14176946878433228,
+      "recall_nll_per_doc": [
+        4.5344,
+        4.328,
+        3.7694,
+        1.6365
+      ],
+      "earlier_kept": 0.7154173409452428
+    }
+  ],
+  "latency": [
+    {
+      "model": "mimo-1.5b",
+      "docs": 1,
+      "tokens": 512,
+      "prefill_ms": 276.5758750028908,
+      "append_ms": 4.085458989720792,
+      "speedup": 67.69762606815264,
+      "unpack_ms_per_doc": 72.75483399280347,
+      "speedup_from_disk": 3.5993599746657954,
+      "segment_mb_dense": 54.079488,
+      "segment_mb_packed": 3.114605
+    },
+    {
+      "model": "mimo-1.5b",
+      "docs": 4,
+      "tokens": 2048,
+      "prefill_ms": 1144.0657089988235,
+      "append_ms": 14.439457998378202,
+      "speedup": 79.23190116466432,
+      "unpack_ms_per_doc": 72.75483399280347,
+      "speedup_from_disk": 3.74540111984045,
+      "segment_mb_dense": 54.079488,
+      "segment_mb_packed": 3.114605
+    },
+    {
+      "model": "mimo-1.5b",
+      "docs": 16,
+      "tokens": 8192,
+      "prefill_ms": 4678.186790988548,
+      "append_ms": 53.49433299852535,
+      "speedup": 87.45200713349409,
+      "unpack_ms_per_doc": 72.75483399280347,
+      "speedup_from_disk": 3.8422270161238523,
+      "segment_mb_dense": 54.079488,
+      "segment_mb_packed": 3.114605
+    }
+  ]
+}

@@ -127,8 +127,9 @@ Both decode greedily, so the texts differ only through the 4-bit weights. Each r
 speedup and how the naive fp32 model scores both outputs (perplexity). **Generate** takes any text;
 **Long document** reads a sample article, a `.txt` file or pasted text once, keeps the 1.5B's state
 as a ~2 MB compressed checkpoint (`mamba3/statecodec.py`; 51.7 MB in memory), and answers each
-question from that checkpoint. On an M4 Pro: ~30 tok/s naive vs ~180-250 tok/s optimized (6-8x);
-a 2,000-token document takes ~1 s to read optimized vs ~60 s token by token.
+question from that checkpoint; both sides read documents in chunks (the naive side with the same scan
+op by op in fp32). On an M4 Pro: ~30 tok/s naive vs ~180-250 tok/s optimized (6-8x). Against the tuned
+bf16 fused-kernel baseline, itself 2.26x faster than the naive side, that is ~3-3.5x; the page shows both.
 
 Needs `weights/siso-1.5b-mlx` (with `certified_U32.npy`), `weights/siso-1.5b-w4` (`scripts/build_w4.py`,
 calibrated on `scripts/gen_draft_data.py` output), `weights/siso-187m-mlx`, the tokenizer, and about
@@ -141,15 +142,16 @@ optimized run on the naive run's clock. Sample articles in `demo/samples/` are f
 Batch-1 greedy decoding of siso-1.5b on an M4 Pro (`results/1.5b/hybrid/spec_hybrid.csv`, 16 WikiText-103
 prompts x 128 tokens; mlx-lm = the mlx-lm Mamba-3 port, pipelined, from `results/1.5b/kernels_baseline.csv`):
 
-| decoder | ms/token | tok/s | vs mlx-lm | vs fused greedy |
-|---|---|---|---|---|
-| mlx-lm PR #1021 | 16.58 | 60 | 1.00x | |
-| fused-kernel greedy | 13.73 | 73 | 1.21x | 1.00x |
-| + 187M W8 draft (k = 3, own state) | 6.91 | 145 | 2.40x | 1.99x |
-| + n-gram prompt lookup | 4.75 | 211 | 3.49x | 2.89x |
-| + W8 target (KL 0.005 vs bf16) | 4.27 | 234 | 3.88x | 3.21x |
+| decoder | ms/token | tok/s | vs mlx-lm | vs fused greedy | vs fp32 out of the box |
+|---|---|---|---|---|---|
+| mlx-lm PR #1021 | 16.58 | 60 | 1.00x | | 1.86x |
+| fused-kernel greedy | 13.73 | 73 | 1.21x | 1.00x | 2.26x |
+| + 187M W8 draft (k = 3, own state) | 6.91 | 145 | 2.40x | 1.99x | 4.50x |
+| + n-gram prompt lookup | 4.75 | 211 | 3.49x | 2.89x | 6.53x |
+| + W8 target (KL 0.005 vs bf16) | 4.27 | 234 | 3.88x | 3.21x | 7.25x |
 
-mimo-1.5b: 2.05x (bf16) and 2.53x (W8 target) over its fused greedy; its greedy text repeats less, so
+mimo-1.5b: 2.05x (bf16) and 2.53x (W8 target) over its fused greedy (4.67x and 5.77x over fp32 out of
+the box); its greedy text repeats less, so
 n-gram lookup finds fewer drafts. The n-gram gain depends on the text: it copies spans that already
 occurred (repetition, quotes, code, lists), so it is large where greedy decoding loops and small on
 novel text; the 187M-draft row is the gain on text with no repeats.
@@ -167,6 +169,37 @@ decoders settle bf16 logit near-ties in fp32 on the top 4 candidates (`multistep
 Where outputs still differ, the first difference is a near-tie of the top-2 logits (measured: gap 0 or
 one bf16 ulp) from 1-row vs T-row matmul rounding; in fp32 the hybrid decoder's output is exactly
 greedy's (`tests/test_speculative.py`).
+
+## Speedups against both baselines
+
+Every speed result is measured against a strong baseline: native bf16 with the fused Metal kernels, a
+compiled, pipelined decode step and the chunked-scan prefill. `eval/naive_baseline.py` adds the
+baseline you get by loading the checkpoint and running it with no project code: fp32 weights, the
+reference MLX model one operation at a time, one token per forward pass (the demo's naive side). Both
+are measured in the same run on the same inputs, and each existing speedup is multiplied by their ratio
+(`results/1.5b/naive_baseline/`, every row in `speedups_both_baselines.csv`).
+
+Measured ratios, fp32 out of the box vs bf16 fused (M4 Pro, batch 1):
+
+| | decode (128 tokens) | prefill 512 | prefill 2048 | prefill 8192 |
+|---|---|---|---|---|
+| siso-1.5b | 30.8 vs 13.6 ms/token (2.26x) | 332 vs 219 ms (1.52x) | 1353 vs 841 ms (1.61x) | 5414 vs 3460 ms (1.56x) |
+| mimo-1.5b | 31.7 vs 13.9 ms/token (2.28x) | 707 vs 281 ms (2.52x) | 3406 vs 1146 ms (2.97x) | 18004 vs 4644 ms (3.88x) |
+
+Headline speedups, both ways:
+
+| result | siso-1.5b vs bf16 / vs fp32 | mimo-1.5b vs bf16 / vs fp32 |
+|---|---|---|
+| hybrid W4 + cert decoding, held-out prompts (`results/1.5b/fast_v4`, `fast_v4_mimo`) | 3.54x / 8.02x | 2.76x / 6.33x |
+| hybrid W4 + cert decoding, WikiText | 3.78x / 8.53x | 2.86x / 6.53x |
+| append 16 cached documents vs reading them (`results/compose`) | 70x / 109x | 87x / 339x |
+| same, from packed (codec) segments | 3.6x / 5.6x | 3.8x / 14.9x |
+| restore an 8192-token context from its checkpoint vs prefill (`results/state_checkpoint`) | 47x / 73x | 51x / 200x |
+
+Lead with the bf16 column: it is the fair comparison. The fp32 column shows the total gain over an
+out-of-the-box implementation. MIMO's fp32 prefill is slow op by op (the rank-4 updates), so its fp32
+prefill numbers are large; its 8192-token fp32 prefill (read in 2048-token pieces) ran 30% slower per
+token than at 2048, which may include memory pressure.
 
 ## CUDA golden dump environment
 

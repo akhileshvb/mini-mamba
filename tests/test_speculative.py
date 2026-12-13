@@ -167,6 +167,28 @@ def test_hybrid_context_and_stop(model):
     assert np.array_equal(dec.generate(np.concatenate([doc, prompt]), 48, stop=(stop,)).tokens, whole[:first + 1])
 
 
+def test_loop_guard():
+    g = S.LoopGuard(3)
+    assert g.feed([1, 2, 3, 4]) is None
+    assert g.feed([5, 2, 3, 4, 9]) == 3             # 2 3 4 again: stop at its last token
+    assert S.LoopGuard(2).feed([7, 7, 7]) == 2       # a period-1 loop
+
+
+@metal
+def test_hybrid_loop_stop(model):
+    """loop_stop ends the output where LoopGuard does on the full greedy output, however the rounds
+    split it (n-gram rounds on a repetitive prompt included)."""
+    cfg, p = model
+    dec = S.HybridSpecDecoder(cfg, p, cfg, Q.quantize_params(p, bits=8), M.FP32_K, k_max=3, k_ngram=6, ngram_min=2)
+    rep = _ids(cfg, 12)
+    prompt = np.concatenate([rep, rep, rep[:6]])
+    whole = dec.generate(prompt, 64).tokens
+    for n in (2, 4, 8):
+        end = S.LoopGuard(n).feed(whole)
+        expect = whole if end is None else whole[:end + 1]
+        assert np.array_equal(dec.generate(prompt, 64, loop_stop=n).tokens, expect)
+
+
 def test_hybrid_low_bit_draft_head_matches_greedy(model):
     """A W4 draft lm_head with exact top-8 rescoring (draft_rows): the target's greedy output."""
     cfg, p = model

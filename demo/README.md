@@ -27,23 +27,29 @@ by the 1.5B.
 
 ## Suggested flow (about 3 minutes)
 
-1. **Generate** tab: click an example (e.g. "The three laws of thermodynamics are") and Run. The right
-   side finishes in well under a second while the left is still writing; the summary shows ~6-8x.
-2. Let the audience type anything: code, a letter, a question, other languages, nonsense. It
-   works on any text; with **Run → optimized only** they can try many prompts quickly.
-3. **Long document** tab: pick "Little Gidding (poem)" and Read document. The stats show reading
-   ~2,000 tokens in about a second vs about a minute token by token, and the model state after the
-   whole document saved as a ~2 MB checkpoint (the state is a fixed 51.7 MB whatever the length).
+1. **Generate** tab, **answer mode** on (the default): click a question (e.g. "Why is the sky blue?")
+   and Run. The right side finishes in well under a second while the left is still writing; the
+   summary shows ~5-7x, and below it the same run against a tuned bf16 fused-kernel baseline (~2-3x;
+   that baseline decodes 2.26x faster than the naive side, `results/1.5b/naive_baseline`).
+2. Let the audience ask anything. Answer mode sends their text as "Question: ... Answer:" (shown in
+   both panels) and ends the output at the end of the answer or when it starts repeating itself, the
+   same rule on both sides. For code, a letter or a story opening, click one of the continuation
+   examples (that turns answer mode off) or untick it. With **Run → optimized only** they can try
+   many prompts quickly.
+3. **Long document** tab: pick "Little Gidding (poem)" and Read document. Both sides read it in
+   chunks (~1 s each for ~2,000 tokens: reading a known text is parallel for any Mamba); the point is
+   that the model state after the whole document, a fixed 51.7 MB whatever the length, is saved as a
+   ~2 MB checkpoint that every question starts from.
 4. Click the suggested question ("When was Little Gidding published? ... According to the article,")
    with **stop at end of line** checked, and Run: both sides answer "September 1942".
-   Optionally press "Also read it with the naive model" to show the slow read live (Stop gives an
-   estimate).
 
 ## Notes
 
 - This is a base (pretrained) model, not a chat model: it continues text. Prompts that set up the
   answer ("Question: ... Answer:", "In one sentence, X is") work best; it can be wrong about facts.
-- Greedy decoding can repeat itself on open-ended prompts; that is the model, on both sides.
+- Greedy decoding can repeat itself on open-ended prompts; that is the model, on both sides. Answer
+  mode stops at the first repeated 12-token span, so a fragment of the repeat can still show. Without
+  it, loops make the optimized side look faster than it is: n-gram lookup copies them almost for free.
 - The first request after loading can be slightly slower; each run is preceded by a short untimed
   warm-up so idle time does not distort the numbers.
 - Prompts are limited to 4,096 tokens and documents to 12,288 tokens here.

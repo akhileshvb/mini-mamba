@@ -1,0 +1,99 @@
+{
+  "args": {
+    "models": "['siso-1.5b', 'mimo-1.5b']",
+    "out": "results/1.5b/naive_baseline"
+  },
+  "baselines": "A second, out-of-the-box baseline for every speed result: fp32 weights, MLX one operation at a time.\n\n    python -m eval.naive_baseline --models siso-1.5b mimo-1.5b\n\nThe speed results in this repo are measured against a strong baseline: native bf16 with the fused\nMetal kernels, a compiled and pipelined decode step (mamba3/generate.py greedy_stream) and the\nchunked-scan prefill. This script adds the baseline a reader would get by loading the checkpoint\nand running it with no project code: fp32 weights, the reference MLX model op by op (no custom\nkernels, no mx.compile), greedy decoding one token per forward pass, prompts read with the\nop-by-op chunked scan (the demo's naive side, demo/engine.py).",
+  "rows": [
+    {
+      "model": "siso-1.5b",
+      "phase": "decode",
+      "set": "heldout",
+      "tokens": 3328,
+      "fp32_ms": 30.77302925987624,
+      "bf16_ms": 13.591878355773938,
+      "ratio": 2.2640747992571324
+    },
+    {
+      "model": "siso-1.5b",
+      "phase": "decode",
+      "set": "wikitext",
+      "tokens": 2048,
+      "fp32_ms": 30.90089117431205,
+      "bf16_ms": 13.690734658695192,
+      "ratio": 2.2570659606412304
+    },
+    {
+      "model": "siso-1.5b",
+      "phase": "prefill",
+      "set": "wiki512",
+      "tokens": 512,
+      "fp32_ms": 332.4601659842301,
+      "bf16_ms": 219.09454200067557,
+      "ratio": 1.5174278781586672
+    },
+    {
+      "model": "siso-1.5b",
+      "phase": "prefill",
+      "set": "wiki2048",
+      "tokens": 2048,
+      "fp32_ms": 1352.7172910107765,
+      "bf16_ms": 840.76091600582,
+      "ratio": 1.608920283113413
+    },
+    {
+      "model": "siso-1.5b",
+      "phase": "prefill",
+      "set": "wiki8192",
+      "tokens": 8192,
+      "fp32_ms": 5414.458250015741,
+      "bf16_ms": 3459.950165997725,
+      "ratio": 1.564894865604056
+    },
+    {
+      "model": "mimo-1.5b",
+      "phase": "decode",
+      "set": "heldout",
+      "tokens": 3328,
+      "fp32_ms": 31.736869065753126,
+      "bf16_ms": 13.84694466104555,
+      "ratio": 2.2919763054326205
+    },
+    {
+      "model": "mimo-1.5b",
+      "phase": "decode",
+      "set": "wikitext",
+      "tokens": 2048,
+      "fp32_ms": 31.756848835442497,
+      "bf16_ms": 13.918586894533291,
+      "ratio": 2.2816144394597573
+    },
+    {
+      "model": "mimo-1.5b",
+      "phase": "prefill",
+      "set": "wiki512",
+      "tokens": 512,
+      "fp32_ms": 707.1758329984732,
+      "bf16_ms": 281.17041700170375,
+      "ratio": 2.5151146430678306
+    },
+    {
+      "model": "mimo-1.5b",
+      "phase": "prefill",
+      "set": "wiki2048",
+      "tokens": 2048,
+      "fp32_ms": 3405.5828750133514,
+      "bf16_ms": 1146.432207984617,
+      "ratio": 2.9705924618083026
+    },
+    {
+      "model": "mimo-1.5b",
+      "phase": "prefill",
+      "set": "wiki8192",
+      "tokens": 8192,
+      "fp32_ms": 18003.748084011022,
+      "bf16_ms": 4644.459291012026,
+      "ratio": 3.87639269846803
+    }
+  ]
+}

@@ -2,9 +2,8 @@
 
     GET  /                  the page (demo/static/index.html)
     GET  /api/info          examples, sample documents, model facts
-    POST /api/generate      {prompt, max_tokens, stop_newline, systems, document} -> NDJSON events
-    POST /api/document      {name, text} -> the optimized side reads it (NDJSON: one "document" event)
-    POST /api/naive_read    {name} -> the naive side reads it token by token (NDJSON progress)
+    POST /api/generate      {prompt, max_tokens, stop_newline, stop_loops, systems, document} -> NDJSON events
+    POST /api/document      {name, text} -> both sides read it in chunks (NDJSON: one "document" event)
     POST /api/stop          cancel what is running
 
 MLX GPU streams belong to the thread that made them, so one GPU thread (GpuWorker) owns the models
@@ -24,8 +23,6 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import numpy as np
-
 from demo.engine import STOP, Cancelled, Engine
 
 HERE = Path(__file__).resolve().parent
@@ -33,14 +30,32 @@ MAX_PROMPT_TOKENS = 4096
 MAX_DOCUMENT_TOKENS = 12288
 MAX_NEW_TOKENS = 1000
 
-EXAMPLES = [
+def strong_baseline_ratio() -> float | None:
+    """How much faster the bf16 fused-kernel greedy baseline decodes than the naive side (siso-1.5b,
+    mean over eval/naive_baseline.py's prompt sets); the page divides its speedup by it."""
+    f = HERE.parent / "results/1.5b/naive_baseline/naive_baseline.json"
+    try:
+        r = [x["ratio"] for x in json.loads(f.read_text())["rows"] if x["model"] == "siso-1.5b" and x["phase"] == "decode"]
+        return sum(r) / len(r) if r else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+LOOP_STOP = 12               # stop_loops: end the output at the first 12-token span it already contains
+QUESTIONS = [                # answer mode: the page sends "Question: ...\nAnswer:"
+    "Why is the sky blue?",
+    "Explain quantum computing simply.",
+    "What causes earthquakes?",
+    "How do vaccines work?",
+    "What is the best way to learn guitar?",
+]
+EXAMPLES = [                 # continuation mode
     "The history of the Roman Empire",
     "Here is a short story about a robot who learns to paint:\n\n",
     "Recipe for chocolate chip cookies:\n\nIngredients:\n",
     "def quicksort(arr):\n",
     "The three laws of thermodynamics are",
     "Dear hiring manager,\n\nI am writing to apply for",
-    "Q: Why is the sky blue?\nA:",
     "Stanford University is",
 ]
 
@@ -144,7 +159,7 @@ class TextStream:
         return delta
 
 
-def generate_job(ids, n_new, stop, systems, doc_name):
+def generate_job(ids, n_new, stop, loop_stop, systems, doc_name):
     def job(engine: Engine, emit):
         doc = engine.documents.get(doc_name) if doc_name else None
         emit({"type": "start", "prompt_tokens": int(len(ids))})
@@ -160,12 +175,12 @@ def generate_job(ids, n_new, stop, systems, doc_name):
             t0 = time.perf_counter()
             emit({"type": "begin", "system": system})
             if system == "fast":
-                stats = engine.fast_generate(ids, n_new, tokens, doc, stop)
+                stats = engine.fast_generate(ids, n_new, tokens, doc, stop, loop_stop)
             else:
                 progress = lambda n, total, t: emit({"type": "progress", "system": system,  # noqa: E731
                                                      "read": n, "total": total, "t": t})
-                cache = None if doc is None else naive_document_cache(engine, doc)
-                stats = engine.naive_generate(ids, n_new, tokens, progress, cache, stop)
+                cache = None if doc is None else doc.naive_cache
+                stats = engine.naive_generate(ids, n_new, tokens, progress, cache, stop, loop_stop)
             outputs[system] = stats
             n = len(stats["tokens"])
             emit({"type": "done", "system": system, "tokens": n, "read_s": stats["read_s"], "gen_s": stats["gen_s"],
@@ -178,28 +193,13 @@ def generate_job(ids, n_new, stop, systems, doc_name):
 
 def document_job(name, text):
     def job(engine: Engine, emit):
-        emit({"type": "document", **doc_info(engine, engine.read_document(name, text))})
+        emit({"type": "document", **doc_info(engine.read_document(name, text))})
     return job
-
-
-def naive_read_job(name):
-    def job(engine: Engine, emit):
-        doc = engine.documents[name]
-        engine.naive_read_document(doc, lambda n, total, t: emit({"type": "progress", "read": n, "total": total, "t": t}))
-        emit({"type": "document", **doc_info(engine, doc)})
-    return job
-
-
-def naive_document_cache(engine: Engine, doc):
-    """The naive side's state after the document; read in chunks if it was not read token by token."""
-    if doc.naive_cache is None:
-        doc.naive_cache = engine.naive_chunked_read(np.array(doc.ids, np.int32))
-    return doc.naive_cache
 
 
 def quality(engine: Engine, ids, outputs: dict, doc) -> dict:
     """How the naive fp32 model scores each output, and how long the two outputs agree."""
-    cache = None if doc is None else naive_document_cache(engine, doc)
+    cache = None if doc is None else doc.naive_cache
     out = {}
     for s, o in outputs.items():
         nll = engine.reference_nll(ids, o["tokens"], cache)
@@ -210,12 +210,9 @@ def quality(engine: Engine, ids, outputs: dict, doc) -> dict:
     return out
 
 
-def doc_info(engine: Engine, doc) -> dict:
-    naive_s = doc.naive_read_s if doc.naive_read_s is not None else engine.naive_ms_per_token * doc.tokens / 1e3
-    return {"name": doc.name, "tokens": doc.tokens, "fast_read_s": doc.fast_read_s,
-            "checkpoint_mb": len(doc.checkpoint) / 1e6, "state_mb": doc.state_bytes / 1e6,
-            "naive_read_s": naive_s, "naive_read_estimated": doc.naive_read_s is None or doc.naive_read_estimated,
-            "naive_ms_per_token": engine.naive_ms_per_token}
+def doc_info(doc) -> dict:
+    return {"name": doc.name, "tokens": doc.tokens, "fast_read_s": doc.fast_read_s, "naive_read_s": doc.naive_read_s,
+            "checkpoint_s": doc.checkpoint_s, "checkpoint_mb": len(doc.checkpoint) / 1e6, "state_mb": doc.state_bytes / 1e6}
 
 
 # -- HTTP ----------------------------------------------------------------------------------------------
@@ -272,8 +269,8 @@ def make_handler(worker: GpuWorker):
                 self.wfile.write(data)
             elif self.path == "/api/info":
                 e = worker.engine
-                self._json({"examples": EXAMPLES, "documents": sample_documents(),
-                            "default_suggestion": DEFAULT_SUGGESTION, "naive_ms_per_token": e.naive_ms_per_token})
+                self._json({"questions": QUESTIONS, "examples": EXAMPLES, "documents": sample_documents(),
+                            "default_suggestion": DEFAULT_SUGGESTION, "strong_baseline_ratio": strong_baseline_ratio()})
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -290,10 +287,6 @@ def make_handler(worker: GpuWorker):
                 if len(e.encode(text)) > MAX_DOCUMENT_TOKENS:
                     return self._json({"error": f"Documents are limited to {MAX_DOCUMENT_TOKENS:,} tokens here."}, 400)
                 return self._stream(document_job(name, text))
-            if self.path == "/api/naive_read":
-                if req.get("name") not in e.documents:
-                    return self._json({"error": "Read the document first."}, 400)
-                return self._stream(naive_read_job(req["name"]))
             if self.path == "/api/generate":
                 doc = req.get("document")
                 if doc and doc not in e.documents:
@@ -306,7 +299,8 @@ def make_handler(worker: GpuWorker):
                 n_new = max(1, min(int(req.get("max_tokens") or 200), MAX_NEW_TOKENS))
                 stop = STOP + (e.newline_ids if req.get("stop_newline") else ())
                 systems = [s for s in ("fast", "naive") if s in (req.get("systems") or ["fast", "naive"])]
-                return self._stream(generate_job(ids, n_new, stop, systems, doc))
+                loop_stop = LOOP_STOP if req.get("stop_loops") else 0
+                return self._stream(generate_job(ids, n_new, stop, loop_stop, systems, doc))
             self._json({"error": "not found"}, 404)
 
     return Handler

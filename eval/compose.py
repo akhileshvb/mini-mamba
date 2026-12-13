@@ -92,10 +92,41 @@ def code_pre(start: int, n: int, length: int) -> np.ndarray:
     return np.concatenate([np.full((n, 1), BOS, np.int32), ids[:n * k].reshape(n, k)], 1).astype(np.int32)
 
 
+ROW_TOKENS = 16_384          # tokens per forward call: mimo-1.5b's rank-4 intermediates at 8 x 4096 need > 24 GB
+
+
+def _groups(ids) -> list[tuple[int, int]]:
+    """Row ranges of ids (B, L) with at most ROW_TOKENS tokens each (the contexts are independent)."""
+    n = max(1, ROW_TOKENS // ids.shape[1])
+    return [(a, min(a + n, ids.shape[0])) for a in range(0, ids.shape[0], n)]
+
+
+def _rows(cache, a: int, b: int):
+    return None if cache is None else tuple(M.LayerState(*(x[a:b] for x in st.arrays())) for st in cache)
+
+
+def _cat(caches) -> M.Cache:
+    return tuple(M.LayerState(*(mx.concatenate([c[i].arrays()[j] for c in caches]) for j in range(4)))
+                 for i in range(len(caches[0])))
+
+
 def run(cfg, p, ids, cache=None) -> M.Cache:
-    _, _, c = M.forward_chunked(cfg, p, mx.array(ids), cache=cache, prec=PREC, logits=False)
-    mx.eval([a for st in c for a in st.arrays()])
-    return c
+    parts = []
+    for a, b in _groups(ids):
+        _, _, c = M.forward_chunked(cfg, p, mx.array(ids[a:b]), cache=_rows(cache, a, b), prec=PREC, logits=False)
+        mx.eval([x for st in c for x in st.arrays()])
+        parts.append(c)
+    return parts[0] if len(parts) == 1 else _cat(parts)
+
+
+def segment(cfg, p, ids, base=None) -> tuple[C.Segment, M.Cache]:
+    """C.segment over row groups of ids (see _groups)."""
+    parts = [C.segment(cfg, p, ids[a:b], _rows(base, a, b), PREC) for a, b in _groups(ids)]
+    if len(parts) == 1:
+        return parts[0]
+    segs, caches = zip(*parts)
+    return C.Segment(_cat([s.state for s in segs]), tuple(mx.concatenate(x) for x in zip(*(s.logdec for s in segs))),
+                     tuple(mx.concatenate(x) for x in zip(*(s.lead for s in segs))), segs[0].tokens), _cat(caches)
 
 
 def run_bos(cfg, p, nb: int) -> M.Cache:
@@ -108,9 +139,9 @@ def decay_study(cfg, p, nb: int = 6) -> list[dict]:
     for P in PREFIXES:
         for v in (0, 1):
             pre = wiki(DECAY0 + v * nb * PREFIXES[-1], nb, P, bos=True)
-            seg, _ = C.segment(cfg, p, docs, run(cfg, p, pre) if P > 1 else run_bos(cfg, p, nb), PREC)
+            seg, _ = segment(cfg, p, docs, run(cfg, p, pre) if P > 1 else run_bos(cfg, p, nb))
             ld[P, v] = np.stack([np.array(x) for x in seg.logdec], 1)          # (nb, L, H)
-    blank = np.stack([np.array(x) for x in C.segment(cfg, p, docs, None, PREC)[0].logdec], 1)
+    blank = np.stack([np.array(x) for x in segment(cfg, p, docs, None)[0].logdec], 1)
     ref = ld[PREFIXES[-1], 0]
     slow = ref > np.log(0.05)
     rows = []
@@ -189,19 +220,19 @@ def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray,
           ssm=(sum(c[i].ssm.astype(F32) for c in each) / ND).astype(last[i].ssm.dtype)) for i in range(cfg.n_layer)))
     del each
     # where the memory is: take out of the true state what the earlier documents wrote, decayed over the last one
-    seg_prev, prev = C.segment(cfg, p, np.concatenate(D[:-1], 1), cG, PREC)
-    seg_last, _ = C.segment(cfg, p, D[-1], prev, PREC)
+    seg_prev, prev = segment(cfg, p, np.concatenate(D[:-1], 1), cG)
+    seg_last, _ = segment(cfg, p, D[-1], prev)
     score("true, minus the earlier documents' decayed state", tuple(M.LayerState(angle=st.angle, k=st.k, v=st.v, ssm=(
         st.ssm.astype(F32) - mx.exp(seg_last.logdec[i])[..., None, None] * M.rotate(cfg.layer(i), seg_prev.state[i].ssm, cG[i].angle.astype(F32)[:, :, None, :])
         ).astype(st.ssm.dtype)) for i, st in enumerate(true)))
     del seg_prev, seg_last, prev
-    warm = [C.segment(cfg, p, d, cG, PREC)[0] for d in D]
+    warm = [segment(cfg, p, d, cG)[0] for d in D]
     score("warm segment", chain(cfg, p, cG, warm))
-    score("blank segment (published composition)", chain(cfg, p, cG, [C.segment(cfg, p, d, None, PREC)[0] for d in D]))
-    score("BOS segment", chain(cfg, p, cG, [C.segment(cfg, p, d, run_bos(cfg, p, NB), PREC)[0] for d in D]))
+    score("blank segment (published composition)", chain(cfg, p, cG, [segment(cfg, p, d, None)[0] for d in D]))
+    score("BOS segment", chain(cfg, p, cG, [segment(cfg, p, d, run_bos(cfg, p, NB))[0] for d in D]))
     for LG in ((64, 256, PREAMBLE, 2048) if full else (PREAMBLE,)):
         other = run(cfg, p, other_pre(LG))
-        score(f"warm segment, other preamble text ({LG} tokens)", chain(cfg, p, cG, [C.segment(cfg, p, d, other, PREC)[0] for d in D]))
+        score(f"warm segment, other preamble text ({LG} tokens)", chain(cfg, p, cG, [segment(cfg, p, d, other)[0] for d in D]))
     if full:                                                  # segments through the codec, one sequence at a time
         one = lambda s, b: C.Segment(tuple(M.LayerState(*(a[b:b + 1] for a in st.arrays())) for st in s.state),  # noqa: E731
                                      tuple(x[b:b + 1] for x in s.logdec), tuple(x[b:b + 1] for x in s.lead), s.tokens)
@@ -238,7 +269,7 @@ def latency(cfg, p, model: str, gain: np.ndarray) -> list[dict]:
         return 1e3 * float(np.median(ts))
 
     docs = wiki(DOC0, 16, LD)
-    segs = [C.segment(cfg, p, docs[i:i + 1], cG, PREC)[0] for i in range(16)]
+    segs = [segment(cfg, p, docs[i:i + 1], cG)[0] for i in range(16)]
     blob = C.pack(segs[0], gain, theta=3e-3)
     t_unpack = med(lambda: mx.eval(C.unpack(blob).arrays()), 3)
     dense = sum(a.size * 4 for a in segs[0].arrays())
