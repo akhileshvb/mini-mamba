@@ -199,16 +199,6 @@ files), with the PyTorch reference in fp32/fp64, and every fused kernel with the
 | `tests/test_certified.py`, `test_qstate.py`, `test_statecodec.py`, `test_compose.py` | certified argmax, quantized-state kernel, state codec, document composition                          |
 | `tests/test_studies.py`                                                                    | smoke tests for the quantization studies                                                             |
 
-The golden files (~1 GB) are not in git; tests that need them, or weights that are missing, are skipped.
-They go in `tests/golden/{siso,mimo}-187m/` (`meta.json`, `modules.txt`, `layers_text.npz`,
-`forward_len{128,1024,2048,4096}.npz`, `decode.npz`); `python scripts/trim_golden.py tests/golden/<model>`
-then writes the `decode_trimmed.npz` the tests read. They were dumped on an NVIDIA L4 with torch
-2.14.1+cu130, from the Hugging Face revisions `6792c27c00f3bb41506db1066dcd1c51bb0f4b02` (SISO) and
-`8fd6e9eb7b795f2e15d7f6353251d0137980c43e` (MIMO); MIMO used TileLang 0.1.8, `apache-tvm-ffi` 0.1.9 (TileLang
-0.1.8's MIMO JIT fails on >= 0.1.10) and `nvidia-cutlass-dsl` 4.8.1. MIMO's `decode.npz` has no step-kernel
-run: its "step" states are separate CUDA prefills of lengths 33, 34, 48 and 96 over fixed random ids (see
-`tests/_golden_suite.py`).
-
 ## License
 
 MIT (see [`LICENSE`](LICENSE)). `third_party/mamba_ref/` is Apache-2.0 (its own `LICENSE`); the Mamba-3
