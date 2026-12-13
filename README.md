@@ -1,4 +1,4 @@
-# mini-mamba: compressing Mamba-3 for on-device decoding
+# mini-mamba: compressing Mamba-3 for on-device deployment
 
 Mamba-3 (Lahoti et al., ICLR 2026) ported to [MLX](https://github.com/ml-explore/mlx) and made fast on a
 laptop. We take the public SISO and MIMO checkpoints at 187M and 1.5B parameters, check the port against
