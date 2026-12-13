@@ -1,20 +1,10 @@
-"""Slow, explicit, token-by-token PyTorch CPU reference for Mamba-3 (SISO and MIMO).
+"""Slow token-by-token PyTorch CPU reference for Mamba-3 (SISO and MIMO): the decode-path
+recurrence applied to every position, prompt included, all in `dtype` (default fp32).
 
-SISO is the R = 1 case of the same code: it has no mimo_x/z/o parameters, which is the same as
-setting them to ones (what CUDA's step() passes for SISO, mamba3.py:377-380).
-
-This is the ground-truth recurrence (the decode-path math), applied one token at a time
-for every position, including the prompt. No fused kernels, no chunking, no CUDA.
-Everything runs in `dtype` (default fp32). The bf16 checkpoint weights are upcast once
-at load time.
-
-Section numbers (§) in comments label the same steps as in mamba3/model.py.
-
-Conventions that differ from the CUDA reference, on purpose:
-  * The angle state is never wrapped mod 2π. The CUDA decode kernel does not wrap either;
-    the CUDA prefill kernel does. Rotation is invariant to the wrap, so compare angles
-    with a circular distance.
-  * k/v states are kept in `dtype`. CUDA stores them in bf16.
+SISO is R = 1 with mimo_x/z/o = ones (as CUDA's step() passes, mamba3.py:377-380).
+§ numbers label the same steps as in mamba3/model.py. Differences from CUDA:
+  * angle state never wrapped mod 2π (CUDA prefill wraps, decode doesn't); compare circularly.
+  * k/v states kept in `dtype`; CUDA stores bf16.
 """
 
 from __future__ import annotations
@@ -76,11 +66,8 @@ def heavy_tail_activation(x: torch.Tensor) -> torch.Tensor:
 
 
 def rotate_pairwise(t: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
-    """Rotate interleaved pairs (2i, 2i+1) of the first 2*S dims of `t` by angle[..., i].
-
-    t: (..., N); angle: (..., S) broadcastable against t[..., :S]. Dims >= 2S pass through.
-    (mamba3_mimo_rotary_step.py:278-299, rotate_pairwise=True for SISO)
-    """
+    """Rotate interleaved pairs (2i, 2i+1), i < S, of t (..., N) by angle[..., i]; dims >= 2S pass
+    through (mamba3_mimo_rotary_step.py:278-299, SISO)."""
     S = angle.shape[-1]
     rot, rest = t[..., : 2 * S], t[..., 2 * S:]
     pairs = rot.unflatten(-1, (S, 2))
@@ -92,12 +79,8 @@ def rotate_pairwise(t: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
 
 
 def rotate_halves(t: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
-    """Rotate pairs (i, i + N/2), i < S, of `t` by angle[..., i]; all other dims pass through.
-
-    t: (..., N); angle: (..., S). The MIMO convention: the rotary step kernel with
-    rotate_pairwise=False (mamba3_mimo_rotary_step.py:300-324) and the TileLang prefill kernel
-    (mamba3_mimo_fwd.py:265-275) both pair dim i with dim N/2 + i.
-    """
+    """Rotate pairs (i, i + N/2), i < S, of t (..., N) by angle[..., i]; other dims pass through.
+    MIMO convention (mamba3_mimo_rotary_step.py:300-324, mamba3_mimo_fwd.py:265-275)."""
     S, half = angle.shape[-1], t.shape[-1] // 2
     t0, t1 = t[..., :half], t[..., half:]
     cos, sin = torch.cos(angle), torch.sin(angle)
@@ -107,7 +90,7 @@ def rotate_halves(t: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
 
 
 def rotate(cfg: Config, t: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
-    """The model's RoPE convention: interleaved pairs for SISO, halves for MIMO."""
+    """RoPE: interleaved pairs for SISO, halves for MIMO."""
     return rotate_pairwise(t, angle) if cfg.rotate_pairwise else rotate_halves(t, angle)
 
 
@@ -123,18 +106,16 @@ def up(t: torch.Tensor, w: torch.Tensor | None) -> torch.Tensor:
 
 
 def _rec(record: dict | None, name: str, value: torch.Tensor) -> None:
-    """Append one token's tensor to record[name] (stacked along a new seq axis later)."""
+    """Append one token's tensor to record[name] (stacked along seq axis later)."""
     if record is not None:
         record.setdefault(name, []).append(value.detach().clone())
 
 
 def mixer_step(cfg: Config, p: dict, prefix: str, u: torch.Tensor, st: LayerState,
                record: dict | None = None, in_proj_hook=None) -> torch.Tensor:
-    """One Mamba-3 token update. u: (B, d_model). Updates `st` in place, returns (B, d_model).
-
-    in_proj_hook: optional fn(name, tensor) -> tensor applied to the in_proj output (used by
-    eval/angles.py to round it to bf16 as CUDA does). None = the plain fp32 reference.
-    """
+    """One token update. u: (B, d_model). Updates `st` in place, returns (B, d_model).
+    in_proj_hook: optional fn(name, tensor) -> tensor on in_proj output (eval/angles.py rounds it
+    to bf16 as CUDA does)."""
     Bsz = u.shape[0]
     H, P, N, G, R = cfg.nheads, cfg.headdim, cfg.d_state, cfg.ngroups, cfg.mimo_rank
     w = lambda name: p[f"{prefix}.{name}"]  # noqa: E731
@@ -215,9 +196,8 @@ def gated_mlp(p: dict, prefix: str, h: torch.Tensor, record: dict | None = None)
 
 def block_step(cfg: Config, p: dict, i: int, h: torch.Tensor, res: torch.Tensor | None,
                st: LayerState, record: dict | None = None, in_proj_hook=None) -> tuple[torch.Tensor, torch.Tensor]:
-    """Block: add -> norm -> mixer -> add -> norm -> MLP (block.py:44-88). Returns (mlp_out, residual).
-
-    fused_add_norm only changes where CUDA rounds to bf16 (§8); in fp32 both are this."""
+    """add -> norm -> mixer -> add -> norm -> MLP (block.py:44-88). Returns (mlp_out, residual).
+    fused_add_norm only changes where CUDA rounds to bf16 (§8); identical in fp32."""
     pre = f"backbone.layers.{i}"
     _rec(record, f"{pre}.in0", h)
     res = h if res is None else h + res
@@ -254,12 +234,9 @@ def model_step(cfg: Config, p: dict, token: torch.Tensor, states: list[LayerStat
 
 def forward(cfg: Config, p: dict, input_ids: torch.Tensor, states: list[LayerState] | None = None,
             record: dict | None = None, logits: bool = True, in_proj_hook=None):
-    """Run tokens one at a time. input_ids: (B, L).
-
-    Returns (final_hidden (B, L, D), logits (B, L, V) or None, states).
-    If `record` is a dict, it is filled with {name: (B, L, ...)} intermediates using the
-    golden-file module names (dots, not '__').
-    """
+    """Run tokens one at a time. input_ids: (B, L). Returns (final_hidden (B, L, D), logits
+    (B, L, V) or None, states). `record` dict gets {name: (B, L, ...)} intermediates under
+    golden-file module names (dots, not '__')."""
     Bsz, L = input_ids.shape
     dtype = p["backbone.embedding.weight"].dtype
     if states is None:

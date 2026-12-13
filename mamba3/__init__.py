@@ -1,5 +1,5 @@
 import os
 
-# MLX's CUDA backend runs fp32 matmuls in TF32 unless told otherwise (~3e-4 relative error); the
-# fp32 baselines and parity tests assume true fp32, as on Apple silicon. No effect on Metal.
+# MLX CUDA runs fp32 matmuls as TF32 by default (~3e-4 rel. error); fp32 baselines and parity tests
+# need true fp32, as on Apple silicon. No-op on Metal.
 os.environ.setdefault("MLX_ENABLE_TF32", "0")

@@ -1,41 +1,27 @@
 """Compressed checkpoints of the recurrent state: decay-weighted transform coding.
 
-A Mamba-3 context of any length is one fixed-size state, dominated by the ssm tensor (L, H, P, N):
-50.3 MB per sequence in fp32 for siso-1.5b. A head's state is a decayed sum of rank-1 writes,
+A head's state is a decayed sum of rank-1 writes, h_t = sum_j w_j x_{t-j} k_{t-j}^T (w_j ~ product of
+decays since token t - j), so fast-forgetting heads are low rank. Per head:
 
-    h_t = sum_j w_j x_{t-j} k_{t-j}^T,     w_j ~ prod of the decays alpha since token t - j,
-
-so a head that forgets fast holds only a few terms (low rank) and one that forgets slowly holds many
-correlated ones. Measured on siso-1.5b after 512 tokens: 99% of a head's state energy sits in 7
-singular components at the median (of 64), and that rank follows the head's decay statistic
-g = 1 / (1 - alpha^2) with Spearman 0.91 (eval/state_checkpoint.py).
-
-The codec is transform coding per head:
-
-  1. SVD of the P x N state, h = sum_j s_j u_j v_j^T; component j is stored as the two columns
-     u_j sqrt(s_j) (P values) and v_j sqrt(s_j) (N values).
+  1. SVD of the P x N state, h = sum_j s_j u_j v_j^T; component j stored as columns u_j sqrt(s_j)
+     (P values) and v_j sqrt(s_j) (N values).
   2. Bits per component by reverse water-filling over all components of all heads,
 
          b_j = round(0.5 * log2(g_h * s_j^2 / sum_i s_i^2 / theta)),   clipped to [lo, hi], below lo: dropped,
 
-     so the rank of a head is whatever survives. theta is the one rate knob. The weight g_h is the
-     head's error gain: an error left in the state at the checkpoint decays like the state itself, and
-     its squared effect summed over the future tokens is sum_t alpha^(2t) = g_h times the error. It is
-     the same statistic the running-state precision uses (mamba3/qstate.py), and it is what makes the
-     code safe for exact recall: without it (gamma = 0) a copy task breaks at the same size.
-  3. Columns are rounded to b_j-bit signed integers against a per-column scale (a power of 2^(1/8),
-     one byte), and bit-packed. Since s_j is sorted, b_j is non-increasing in j, so a head's
-     allocation is hi - lo + 1 counts (how many components get each bit width).
+     theta: the one rate knob. g_h = 1 / (1 - alpha^2) is the head's error gain: a state error decays
+     like the state, so its squared effect over future tokens is sum_t alpha^(2t) = g_h times the error
+     (same statistic as qstate.py). Without it (gamma = 0) exact recall breaks at same size.
+  3. Columns rounded to b_j-bit signed ints against a per-column scale (power of 2^(1/8), one byte),
+     bit-packed. s_j sorted, so b_j non-increasing: a head's allocation is hi - lo + 1 counts.
 
-The small fields of the state go along: the pending trapezoid write (previous k and x, one rank-1
-term per head) as 8-bit integers with a scale per head, and the rotation angle wrapped to [0, 2 pi)
-as 16-bit integers (the rotation is 2 pi-periodic).
+Small fields: pending trapezoid write (previous k and x) as 8-bit ints with a scale per head; angle
+wrapped to [0, 2 pi) as 16-bit ints.
 
     blob = encode(cache, gain)            # bytes, one sequence
     cache = decode(blob)                  # a Cache with the original dtypes
 
-`gain` is the (n_layer, nheads) decay statistic from calibration text (eval.state_decay.model_gain; it
-is a property of the model, not of the text: rank correlation >= 0.97 across corpora).
+`gain`: (n_layer, nheads) decay statistic from calibration text (eval.state_decay.model_gain).
 """
 
 from __future__ import annotations
@@ -85,7 +71,7 @@ def _nbytes(n: int, bits: int) -> int:
 
 
 def _scale_code(absmax: np.ndarray) -> np.ndarray:
-    """The smallest power of 2^(1/8) that is >= absmax, as an int8 exponent (0 stays representable)."""
+    """Smallest power of 2^(1/8) >= absmax, as int8 exponent (0 stays representable)."""
     return np.clip(np.ceil(8 * np.log2(np.maximum(absmax, 1e-30)) - 1e-9), -128, 127).astype(np.int8)
 
 
@@ -164,8 +150,8 @@ def _decode_aux(buf: memoryview, pos: int, rows: int, cols: int, bits: int) -> t
 
 def encode(cache: M.Cache, gain: np.ndarray, theta: float = 3e-3, gamma: float = 1.0, lo: int = 2, hi: int = 8,
            aux_bits: int = 8, compress: bool = True, stats: dict | None = None) -> bytes:
-    """One sequence's state (a batch-1 Cache) as bytes. theta: the rate knob (larger = smaller file).
-    gamma = 0 drops the decay weighting (the control). compress: zlib over the packed stream."""
+    """Batch-1 Cache as bytes. theta: rate knob (larger = smaller). gamma = 0 drops decay weighting
+    (control). compress: zlib over packed stream."""
     L = len(cache)
     if cache[0].ssm.shape[0] != 1:
         raise ValueError("encode takes one sequence: a batch-1 cache")
@@ -193,7 +179,7 @@ def encode(cache: M.Cache, gain: np.ndarray, theta: float = 3e-3, gamma: float =
 
 
 def decode(blob: bytes) -> M.Cache:
-    """The Cache (batch 1) a blob from `encode` holds, with the original dtypes."""
+    """Batch-1 Cache from an `encode` blob, original dtypes."""
     if blob[:len(MAGIC)] != MAGIC:
         raise ValueError("not a state checkpoint")
     compressed, n = HEADER.unpack_from(blob, len(MAGIC))
@@ -216,5 +202,5 @@ def decode(blob: bytes) -> M.Cache:
 
 
 def dense_bytes(cache: M.Cache) -> int:
-    """The state as it is held in memory (per sequence)."""
+    """In-memory state bytes per sequence."""
     return sum(a.nbytes for st in cache for a in st.arrays()) // cache[0].ssm.shape[0]

@@ -1,14 +1,9 @@
-"""Convert the mamba_ssm checkpoint (pytorch_model.bin) to MLX safetensors.
+"""Convert mamba_ssm checkpoint (pytorch_model.bin) to MLX safetensors.
 
     python -m mamba3.convert [--src weights/siso-187m] [--dst weights/siso-187m-mlx]
 
-Layout: MLX's nn.Linear / Embedding use the same (out, in) / (vocab, d) layout as torch, so
-every tensor is copied as-is. Keys are the ORIGINAL checkpoint keys, unchanged, so anything in
-mamba3/model.py traces 1:1 to mamba_ssm and to reference_torch.py. Values stay bf16, bit-exact
-(precision is a model-time policy, see mamba3/model.py:Precision).
-
-The only change: `lm_head.weight` is dropped because it is tied to `backbone.embedding.weight`
-(asserted bit-identical here; the model re-ties it at load).
+Tensors copied as-is: same layout, original keys, bit-exact bf16 (precision is set at model time,
+see model.py:Precision). Only change: tied `lm_head.weight` dropped (model re-ties it at load).
 """
 
 from __future__ import annotations
@@ -28,7 +23,7 @@ TIED = {"lm_head.weight": "backbone.embedding.weight"}
 
 def _to_mx(t: torch.Tensor) -> mx.array:
     if t.dtype == torch.bfloat16:
-        # numpy has no bf16: move the raw 16-bit patterns and reinterpret them.
+        # numpy has no bf16: move raw 16-bit patterns and reinterpret
         return mx.array(t.view(torch.uint16).numpy()).view(mx.bfloat16)
     return mx.array(t.numpy())
 
@@ -58,7 +53,7 @@ def convert(src: Path, dst: Path) -> Path:
     mx.save_safetensors(str(out), arrays, metadata=metadata)
     shutil.copy(src / "config.json", dst / "config.json")
 
-    # Verify round trip bit-exactly.
+    # verify bit-exact round trip
     back = mx.load(str(out))
     assert set(back) == set(arrays)
     for k, v in sd.items():

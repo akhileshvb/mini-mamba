@@ -1,20 +1,17 @@
 """Quantized recurrent state for the fused decode path (decay-aware precision, eval/state_decay.py).
 
-A layer's ssm state (B, H, P, N) fp32 is stored as one uint32 buffer per sequence, (B, W) words. Head h
-gets a block of P rows of N codes at bits[h] in {4, 8, 16} (signed, symmetric), followed by P fp32
-row scales (absmax / qmax over the row of N, round-to-nearest-even):
+Layer's ssm state (B, H, P, N) fp32 stored as uint32 (B, W) words. Head h: P rows of N codes at bits[h]
+in {4, 8, 16} (signed, symmetric), then P fp32 row scales (absmax / qmax, round-to-nearest-even):
 
     block(h) = [row 0 codes | row 1 codes | ... | row P-1 codes | P scales],  N * bits / 32 words per row
 
-so every row starts on a 16 B boundary (128 B for int8). `offsets[h]` is the block's first word.
+so every row starts on a 16 B boundary. `offsets[h]` is the block's first word.
 
-Enabled per layer by `attach(p, cfg, bits)`, which stores the layout in the params under
-f"{prefix}.state_layout"; kernels.mixer_step_fused then runs `step_q` instead of its own main kernel.
-The step is the split decode path (kernels._DECODE_PREP_SRC for q/k, angle and k) plus a main kernel
-that dequantizes a row, does the fused kernel's §5-§6 update and readout, and re-quantizes the new
-row. The readout uses the unquantized new row (what is stored is the quantized one), as the fake-quant
-hook "<mixer>.state.ssm" does in mamba3/model.py, so `step_q` computes the same function as
-eval.state_decay's row-scale RTN fake quant up to summation order.
+`attach(p, cfg, bits)` stores the layout in params under f"{prefix}.state_layout"; kernels.mixer_step_fused
+then runs `step_q`: split decode prep (kernels._DECODE_PREP_SRC) plus a main kernel that dequantizes a row,
+does §5-§6 update and readout, re-quantizes. Readout uses the unquantized new row, as fake-quant hook
+"<mixer>.state.ssm" in model.py does, so matches eval.state_decay's row-scale RTN fake quant up to
+summation order.
 """
 
 from __future__ import annotations
@@ -201,7 +198,7 @@ _UNPACK_SRC = """
 """
 
 RPS, TGY = 8, 4
-STOCHASTIC = True     # stochastic rounding of the decode writes (pack, i.e. the prefill state, rounds to nearest)
+STOCHASTIC = True     # stochastic rounding of decode writes (pack, i.e. prefill state, rounds to nearest)
 _kernels: dict = {}
 
 
@@ -229,7 +226,7 @@ def make_layout(bits, P: int, N: int) -> Layout:
 
 
 def attach(p: dict, cfg, bits: np.ndarray) -> dict:
-    """Params with a quantized-state layout for every layer; bits: (n_layer, H) in {4, 8, 16}."""
+    """Params with quantized-state layout per layer; bits: (n_layer, H) in {4, 8, 16}."""
     q = dict(p)
     for i in range(cfg.n_layer):
         q[f"backbone.layers.{i}.mixer.state_layout"] = make_layout(bits[i], cfg.headdim, cfg.d_state)
@@ -262,7 +259,7 @@ def unpack(sq: mx.array, lay: Layout, H: int, P: int, N: int) -> mx.array:
 
 
 def pack_cache(cfg, p: dict, cache) -> tuple:
-    """A cache with fp32 ssm states -> the same cache with each layer's ssm packed by its layout."""
+    """Cache with fp32 ssm -> same cache with each layer's ssm packed by its layout."""
     from mamba3 import model as M
     return tuple(M.LayerState(angle=st.angle, ssm=pack(st.ssm, p[f"backbone.layers.{i}.mixer.state_layout"]),
                               k=st.k, v=st.v) for i, st in enumerate(cache))
@@ -270,7 +267,7 @@ def pack_cache(cfg, p: dict, cache) -> tuple:
 
 def step_q(main_inputs: dict, lay: Layout, template: list, Bsz: int, H: int, P: int, N: int, st_ssm: mx.array, prec,
            kv_dtype):
-    """Main kernel of the quantized-state split decode. Returns y (B, H*P), packed ssm (B, W), v (B, H, P)."""
+    """Main kernel of quantized-state split decode. Returns y (B, H*P), packed ssm (B, W), v (B, H, P)."""
     assert P % (RPS * TGY) == 0
     k = _kernel("main", ["zxbc", "xin", "kq_in", "sq_in", "k_in", "v_in", "dt_bias", "Dp", "mimo_x", "mimo_z",
                          "mimo_o", "consts", "layout"], ["y_out", "sq_out", "v_out"], _MAINQ_SRC)

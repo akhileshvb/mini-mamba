@@ -1,25 +1,16 @@
 """Certified exact greedy argmax from a quantized lm_head.
 
-Greedy and speculative decoding need only argmax_j w_j·h of the lm_head, not the logits. Reading
-the bf16 lm_head (128256 x 2048, 17.6% of the 1.5B model's bytes) costs ~2.3 ms per step. Instead:
-
-  a_j = q_j·h  + (Δ_j U)(Uᵀh)          q_j: the row at `bits` (fp16 scales), Δ_j = w_j - q_j exactly
+  a_j = q_j·h  + (Δ_j U)(Uᵀh)          q_j: row at `bits` (fp16 scales), Δ_j = w_j - q_j exactly
   |w_j·h - a_j| <= b_j = r_j ‖h⊥‖ + fp terms,   r_j = ‖Δ_j (I - UUᵀ)‖,  h⊥ = (I - UUᵀ) h
 
-U (D x k, orthonormal) spans the top principal directions of the final hidden states h. They are
-strongly concentrated (1.5B: 8 directions hold all but ~15% of ‖h‖), so the quantization error is
-taken exactly along U and only the small rest h⊥ is bounded (Cauchy-Schwarz). Every token whose upper
-bound a_j + b_j is below the best lower bound max_i (a_i - b_i) cannot be the argmax; the few left
-(1.5B, W8, k = 32: median 1, at most ~50 on held-out
-prompts of every category) are rescored exactly (fp32 dot products of the bf16 rows). The result is
-the fp32 argmax of the bf16 lm_head, guaranteed: if more than `max_cand` tokens survive, `ok` is False
-and the caller falls back to the full lm_head.
+U (D x k, orthonormal): top principal directions of final hidden states, so error along U is exact and
+only the small rest h⊥ is bounded (Cauchy-Schwarz). Tokens with a_j + b_j < max_i (a_i - b_i) can't be
+the argmax; survivors are rescored exactly (fp32 dots of bf16 rows). Result is the fp32 argmax of the bf16
+lm_head; if more than `max_cand` survive, `ok` is False and caller falls back to full lm_head.
 
-fp terms (input h rounded to fp16, fp16 output of the quantized matmul, fp32 accumulation):
+fp terms (h rounded to fp16, fp16 matmul output, fp32 accumulation), 2x the standard bounds
+(fp16 unit roundoff 2^-11; n·u_fp32 ≈ 1.2e-4 for length-2048 sum, Σ|q_i h_i| <= ‖q‖‖h‖):
   ‖q_j‖ ‖h - fp16(h)‖ + 2^-10 |a_j| + 2e-4 ‖q_j‖ ‖h‖
-i.e. 2x the standard bounds (unit roundoff 2^-11 for the fp16 output; n·u_fp32 ≈ 1.2e-4 for a
-length-2048 fp32 accumulation, against Σ|q_i h_i| <= ‖q‖‖h‖). On real data MLX's quantized matmul stays
-within 0.37x of the un-doubled envelope.
 """
 
 from __future__ import annotations
@@ -64,14 +55,13 @@ def principal_directions(h: np.ndarray, k: int) -> np.ndarray:
 class CertifiedHead:
     def __init__(self, W: mx.array, U: np.ndarray, bits: int = 8, group_size: int = 64, max_cand: int = 128,
                  chunk: int = 8192):
-        """W: the lm_head (V, D) as the model stores it (the truth: fp32 dot products of its rows);
-        U: (D, k) orthonormal directions."""
+        """W: lm_head (V, D) as stored (truth = fp32 dots of its rows); U: (D, k) orthonormal."""
         self.W, self.bits, self.group_size, self.max_cand = W, bits, group_size, max_cand
         self.U = mx.array(U.astype(np.float32))
         self.wq, self.sc, self.bi = mx.quantize(W.astype(mx.float16), group_size=group_size, bits=bits)
         mx.eval(self.wq, self.sc, self.bi)
         A, r, qn = [], [], []
-        for s in range(0, W.shape[0], chunk):          # exact error rows, a chunk at a time (fp32)
+        for s in range(0, W.shape[0], chunk):          # exact error rows, chunked (fp32)
             sl = slice(s, s + chunk)
             q = mx.dequantize(self.wq[sl], self.sc[sl].astype(F32), self.bi[sl].astype(F32),
                               group_size=group_size, bits=bits)
@@ -83,7 +73,7 @@ class CertifiedHead:
             qn.append(mx.sqrt(mx.sum(q * q, -1)))
             mx.eval(A[-1], r[-1], qn[-1])
         self.A = mx.concatenate(A)                     # (V, k) fp32
-        self.r = mx.concatenate(r) * (1 + 1e-5) + 1e-7  # rounded up: the bound must hold despite fp32 norms
+        self.r = mx.concatenate(r) * (1 + 1e-5) + 1e-7  # rounded up so bound holds despite fp32 norms
         self.qn = mx.concatenate(qn)
         mx.eval(self.A, self.r, self.qn)
 
@@ -103,7 +93,7 @@ class CertifiedHead:
         a = mx.quantized_matmul(h16, self.wq, self.sc, self.bi, transpose=True, group_size=self.group_size,
                                 bits=self.bits).astype(F32) + c @ self.A.T
         hn2 = mx.sum(h * h, -1, keepdims=True)
-        # the margins (1 + 1e-5, + 1e-6, + 1e-5) round each fp32 term of the bound up, so it stays an upper bound
+        # margins (1 + 1e-5, + 1e-6, + 1e-5) round each fp32 term up so bound stays an upper bound
         hperp = mx.sqrt(mx.maximum(hn2 - mx.sum(c * c, -1, keepdims=True), 0.0)) * (1 + 1e-5) + 1e-6
         dh = mx.sqrt(mx.sum(mx.square(h - h16.astype(F32)), -1, keepdims=True))
         b = self.r * hperp + self.qn * (dh + 2e-4 * mx.sqrt(hn2)) + 2.0 ** -10 * mx.abs(a) + 1e-5
@@ -122,8 +112,8 @@ class CertifiedHead:
 
 def load_or_build(cfg, W: mx.array, model: str, k: int = 32, bits: int = 8, max_cand: int = 128,
                   data: str = "data/draft_head") -> CertifiedHead:
-    """U is cached in weights/<model>-mlx/certified_U<k>.npy; computed from the model's own sampled
-    final hidden states (scripts/gen_draft_data.py, first shard) when missing."""
+    """U cached in weights/<model>-mlx/certified_U<k>.npy; if missing, computed from model's own
+    sampled final hidden states (scripts/gen_draft_data.py, first shard)."""
     path = Path(f"weights/{model}-mlx/certified_U{k}.npy")
     if path.exists():
         U = np.load(path)

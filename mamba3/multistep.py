@@ -1,17 +1,13 @@
 """Multi-token decode: T decode steps of the mixer in one fused Metal kernel (speculative verify).
 
-Speculative decoding verifies k + 1 tokens at once. The chunked prefill path does it, but at k + 1 <= 13
-it is dominated by its many small ops (the verify pass of 7 tokens cost ~19 ms on siso-1.5b against
-~12 ms of matmuls; a decode step is ~14 ms). Here the Linear layers see all T rows at once (a bf16
-matmul costs the same for 1 to 9 rows: it reads the weights once) and the mixer is the decode-step
-kernel (mamba3/kernels.py _DECODE_SRC) with a loop over the T tokens inside it: the state stays in
-registers, and between tokens it is rounded to its storage dtypes exactly as the step path stores it
-in the cache. So token t's output is computed with the same arithmetic as T separate decode steps
-(only the Linear layers' summation order can differ between 1-row and T-row matmuls), which keeps
-the verify logits on the step path's side of bf16 near-ties.
+Linear layers see all T rows at once (weights read once); the mixer is the decode-step kernel
+(kernels.py _DECODE_SRC) looping over T tokens, state in registers, rounded between tokens to its storage
+dtypes exactly as the step path stores it. So token t uses the same arithmetic as T separate decode steps
+(only Linear summation order differs between 1-row and T-row matmuls), keeping verify logits on the step
+path's side of bf16 near-ties.
 
-Rollback after a rejected draft: the state after token j is the same kernel rerun over the first
-j + 1 rows of each layer's saved in_proj output, from the pre-round state (no matmuls).
+Rollback after rejection: state after token j = same kernel rerun over the first j + 1 rows of each layer's
+saved in_proj output, from the pre-round state (no matmuls).
 """
 
 from __future__ import annotations
@@ -162,13 +158,11 @@ _MULTI_SRC = """
     }
 """
 
-# _MULTI_PAR_SRC: the same arithmetic as _MULTI_SRC, reorganized. In a Mamba-3 layer only the state recurrence is
-# sequential; the per-token coefficients (dt, alpha, beta, gamma), the angle increments, the B/C norm,
-# bias and rotation are token-parallel (the cumulative angle is a prefix sum of T additions). So the
-# threadgroup's simdgroups first compute them for all T tokens in parallel (token t on simdgroup t % TGY)
-# into threadgroup memory, one simdgroup carries the angle sum in the original order, and the serial
-# loop then only updates the state and reads out: no trig and no barrier per token. Every value is
-# computed by the same expression on the same inputs as in _MULTI_SRC, so the result is bit-identical.
+# _MULTI_PAR_SRC: same arithmetic as _MULTI_SRC, reorganized. Only the state recurrence is sequential;
+# per-token coefficients, angle increments, B/C norm, bias and rotation are token-parallel. Simdgroups
+# compute them for all T tokens (token t on simdgroup t % TGY) into threadgroup memory, one simdgroup
+# carries the angle prefix sum in order, and the serial loop only updates state and reads out (no trig or
+# barrier per token). Same expressions on same inputs, so bit-identical.
 _MULTI_PAR_SRC = """
     const uint lane = thread_index_in_simdgroup;
     const uint p = thread_position_in_grid.y;
@@ -365,7 +359,7 @@ def eligible(cfg, p: dict, prefix: str, prec) -> bool:
 
 
 def mixer_core(cfg, p: dict, prefix: str, zxbc: mx.array, st: M.LayerState, prec):
-    """The mixer after in_proj, over T tokens from state st. zxbc: (B, T, DIN).
+    """Mixer after in_proj, over T tokens from state st. zxbc: (B, T, DIN).
     Returns (y (B, T, H*P) before out_proj, new state)."""
     Bsz, T, _ = zxbc.shape
     H, P, N, R, S = cfg.nheads, cfg.headdim, cfg.d_state, cfg.mimo_rank, cfg.num_rope_angles
@@ -397,8 +391,8 @@ def mixer_core(cfg, p: dict, prefix: str, zxbc: mx.array, st: M.LayerState, prec
 
 def forward_steps(cfg, p: dict, ids: mx.array, cache: M.Cache, prec, saved: list | None = None,
                   logits: bool = True):
-    """T decode steps at once: ids (B, T). Returns (logits (B, T, V), cache after the T tokens).
-    `saved` (a list) gets each layer's in_proj output, for rollback_cache."""
+    """T decode steps at once: ids (B, T). Returns (logits (B, T, V), cache after T tokens).
+    `saved` list gets each layer's in_proj output, for rollback_cache."""
     def mixer(lcfg, p_, prefix, u, st, prec_, quant, phase, record):
         assert eligible(lcfg, p_, prefix, prec_), prefix
         zxbc = M._lin(u, p_[f"{prefix}.in_proj.weight"], prec_)
@@ -419,7 +413,7 @@ def forward_steps(cfg, p: dict, ids: mx.array, cache: M.Cache, prec, saved: list
 
 
 def rollback_cache(cfg, p: dict, saved: list, cache: M.Cache, n: int, prec) -> M.Cache:
-    """The cache after the first n tokens of a forward_steps call that started from `cache`."""
+    """Cache after first n tokens of a forward_steps call that started from `cache`."""
     return tuple(mixer_core(cfg.layer(i), p, f"backbone.layers.{i}.mixer", z[:, :n], cache[i], prec)[1]
                  for i, z in enumerate(saved[:cfg.n_layer]))
 
@@ -463,12 +457,10 @@ def compile_verify(cfg, p: dict, prec, logits: bool = True):
 
 def refined_argmax(p: dict, final_hidden: mx.array, logits: mx.array, top: int = 4,
                    weight: mx.array | None = None) -> mx.array:
-    """Greedy token with near-ties settled in fp32. bf16 logits near 35 are 0.25 apart, so two
-    candidates often tie or flip on the last bit, and any change in summation order (a T-row verify
-    matmul vs a 1-row decode matmul) can pick a different one. Rescoring the top few bf16 candidates
-    as fp32 dot products (top rows of lm_head only) makes both paths pick the same token unless they
-    are truly within the hidden state's own rounding. final_hidden (..., D), logits (..., V).
-    weight: the rows to rescore against, if not p's lm_head (e.g. bf16 rows behind a 4-bit head)."""
+    """Greedy token with near-ties settled in fp32 (bf16 logits near 35 are 0.25 apart): top bf16
+    candidates rescored as fp32 dots, so T-row verify and 1-row decode pick the same token unless truly
+    within hidden state's own rounding. final_hidden (..., D), logits (..., V). weight: rows to rescore against if not p's lm_head (e.g. bf16
+    rows behind a 4-bit head)."""
     cand = mx.argpartition(-logits, top - 1, axis=-1)[..., :top]                       # (..., top)
     w = p["lm_head.weight"] if weight is None else weight
     rows = w.rows(cand.reshape(-1)) if isinstance(w, M.QWeight) else w[cand.reshape(-1)]

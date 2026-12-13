@@ -1,35 +1,25 @@
-"""Fused Metal kernels for Mamba-3 (SISO and MIMO), opt-in through Precision.kernels (Precision.fused).
+"""Fused Metal kernels for Mamba-3 (SISO and MIMO), opt-in via Precision.kernels (Precision.fused).
 
-decode: `mixer_step_fused` replaces mixer_step §2-§6 (model.py) with one kernel per layer. in_proj
-  and out_proj stay MLX matmuls (or quantized_matmul). The kernel reads the unsplit in_proj row and
-  the cached state and writes y, the new state and k/v: B/C RMSNorm, biases, dt/A/trap, angle
-  accumulation and rotation, the trapezoidal update with the R-rank outer products, the per-rank
-  readout, the z gate and the rank down-projection. None of the ~30 intermediates of the op-by-op
-  path are materialized.
-  Layout (as mlx-lm's Mamba-2 ssm_update kernel): one simdgroup per (batch, head, state row p); lane
-  l owns NPT = N/32 state columns. Rotation pairs stay inside a lane: SISO rotates interleaved pairs
-  (2i, 2i+1), so a lane owns the contiguous columns l*NPT + j; MIMO rotates halves (i, N/2 + i), so a
-  lane owns the strided columns l + 32 j. The TGY rows of a threadgroup are one head: they compute
-  the normalized, rotated q_r / k_r once into threadgroup memory.
+decode: `mixer_step_fused` replaces mixer_step §2-§6 with one kernel per layer (in_proj / out_proj stay
+  MLX matmuls). Reads unsplit in_proj row and cached state, writes y, new state and k/v.
+  Layout (as mlx-lm's Mamba-2 ssm_update): one simdgroup per (batch, head, state row p); lane l owns
+  NPT = N/32 columns, chosen so rotation pairs stay in-lane: SISO (interleaved pairs) contiguous
+  l*NPT + j, MIMO (halves) strided l + 32 j. A threadgroup's TGY rows share one head's q_r / k_r in
+  threadgroup memory.
 
-prefill: mixer_chunked keeps §1-§4 prep in MLX (in_proj, B/C norms on the compact (L, R, N), dt, A,
-  trap, angle cumsum) and hands the rest to
+prefill: mixer_chunked keeps §1-§4 prep in MLX and hands the rest to
   `qk_rotate`        per-head bias + rotation of B/C, written once as (B, L, R, H, N);
-  `chunk_scan_mma`   the chunked scan on simdgroup 8x8 MMA (scores, carried-state readout, causal
-                     product, state update), same-token term, gate and rank sum; writes only y and
-                     the final state (MIMO 4096 tokens: peak memory 2.2 -> 1.1 GB vs op-by-op);
-  `chunk_scan_mma_qk` the default: the MMA scan with q/k built inside it from the compact B/C and
-                     cos/sin of the angles, so the per-head q/k never reach device memory (MIMO 4096
-                     tokens: peak 1.10 -> 0.77 GB vs materialized q/k, ~5% faster);
-  `chunk_scan_fused` the scalar version (fallback when 32 % R != 0, e.g. a rank-3 truncated layer).
-  PREFILL_SCAN selects one explicitly ("mma_qk" | "mma" | "scalar"); "auto" picks the first that fits.
+  `chunk_scan_mma`   chunked scan on simdgroup 8x8 MMA, plus same-token term, gate, rank sum; writes
+                     only y and final state;
+  `chunk_scan_mma_qk` default: MMA scan building q/k inside from compact B/C and cos/sin of angles
+                     (per-head q/k never reach device memory);
+  `chunk_scan_fused` scalar fallback (32 % R != 0, e.g. rank-3 truncated layer).
+  PREFILL_SCAN picks one ("mma_qk" | "mma" | "scalar"); "auto" picks the first that fits.
 
-Numerics are model.py's (fp32 compute, same formulas); only summation order differs (and the scan's
-chunk length, 32 // R tokens). Not supported, so the caller falls back to the op-by-op path:
-CUDA-rounding emulation flags, quant hooks, an x_rot kept through the SSM (SISO; MIMO's is undone
-right after in_proj and supported), the state-dim rotations of mamba3/quant.py, record, ngroups != 1.
-Quantized Linears (QWeight, mx.quantized_matmul) and the online residual rotation are outside the
-fused part and work unchanged.
+Numerics are model.py's; only summation order (and scan chunk length, 32 // R tokens) differ.
+Unsupported (caller falls back to op by op): CUDA-rounding emulation, quant hooks, x_rot kept through
+the SSM (SISO; MIMO's is undone after in_proj and supported), quant.py state-dim rotations, record,
+ngroups != 1. QWeight Linears and online residual rotation are outside the fused part.
 """
 
 from __future__ import annotations
@@ -187,13 +177,11 @@ _DECODE_SRC = """
 """
 
 _decode_kernel = None
-TGY = 8   # state rows per threadgroup (P % TGY == 0); they share one head's normalized, rotated q/k
+TGY = 8   # state rows per threadgroup (P % TGY == 0), sharing one head's q/k
 
-# Split decode (batch >= SPLIT_MIN_BATCH): the fused kernel's per-head prep (dt, angles, B/C norm,
-# bias, rotation) runs once per (batch, head, q/k vector) in a small prep kernel that writes q/k to
-# device memory, instead of once per TGY-row threadgroup (P / TGY = 8 times per head). Same
-# arithmetic in the same order, so the outputs are bit-identical to the fused kernel. At batch 128
-# (MIMO 187M) the repeated prep is about half of the fused kernel's time.
+# Split decode (batch >= SPLIT_MIN_BATCH): per-head prep (dt, angles, B/C norm, bias, rotation) runs
+# once per (batch, head, q/k vector) in a prep kernel writing q/k to device memory, not once per
+# TGY-row threadgroup. Same arithmetic and order: bit-identical to the fused kernel.
 _DECODE_PREP_SRC = """
     const uint lane = thread_index_in_simdgroup;
     const uint task = thread_position_in_grid.y;     // 0..2R-1: k_0..k_{R-1}, q_0..q_{R-1}
@@ -375,9 +363,8 @@ def _get_decode_kernel():
 
 
 def eligible(cfg, p: dict, prefix: str, prec, quant, record) -> bool:
-    """Whether the fused path computes the same function as the op-by-op one for this layer. An x_rot
-    (mamba3/quant.py x_rotate) is supported where it is undone right after in_proj (MIMO: mimo_x does
-    not commute with it), not where x stays rotated through the SSM (SISO)."""
+    """Whether fused path computes the same function as op by op for this layer. x_rot supported
+    where undone right after in_proj (MIMO), not where x stays rotated through the SSM (SISO)."""
     _, x_rotated = M.x_rotation(p, prefix)
     return (prec.fused and quant is None and record is None and not x_rotated
             and f"{prefix}.B_norm_rot" not in p and f"{prefix}.C_norm_rot" not in p
@@ -388,7 +375,7 @@ _ones_cache: dict = {}
 
 
 def _mimo(p: dict, prefix: str, name: str, cfg) -> mx.array:
-    """mimo_{x,z,o} as stored (H, R, P), fp32; ones for SISO (multiplying by 1.0 is exact)."""
+    """mimo_{x,z,o} as stored (H, R, P), fp32; ones for SISO (exact)."""
     w = p.get(f"{prefix}.mimo_{name}")
     if w is not None:
         return w.astype(mx.float32)
@@ -433,7 +420,7 @@ def mixer_step_fused(cfg, p: dict, prefix: str, u: mx.array, st, prec, phase: st
     common = [("H", H), ("P", P), ("N", N), ("R", R), ("S", S), ("E", cfg.d_inner), ("DIN", sum(sizes)),
               ("OFF_B", off[2]), ("OFF_C", off[3]), ("OFF_DT", off[4]), ("OFF_A", off[5]),
               ("OFF_TRAP", off[6]), ("OFF_ANG", off[7]), ("PAIRWISE", cfg.rotate_pairwise), ("WRAP", prec.wrap_angles)]
-    lay = p.get(f"{prefix}.state_layout")     # mamba3/qstate.py: quantized ssm state
+    lay = p.get(f"{prefix}.state_layout")     # qstate.py: quantized ssm state
     if lay is not None or Bsz >= SPLIT_MIN_BATCH:
         prep, main = _get_decode_split_kernels()
         f32 = lambda n: w(n).astype(mx.float32)  # noqa: E731
@@ -481,20 +468,14 @@ def mixer_step_fused(cfg, p: dict, prefix: str, u: mx.array, st, prec, phase: st
     return out, M.LayerState(angle=angle, ssm=ssm, k=k, v=v)
 
 
-# ---------------------------------------------------------------------------------------------------
 # Chunked scan (prefill): replaces mixer_chunked's chunk loop, same-token term, gate and rank sum.
-#
-# Threadgroup = (batch, head, tile of PT state rows p); 8 threads per row, thread g of row p owns
-# state columns [g*N/8, (g+1)*N/8) in registers. Chunks run in order inside the threadgroup.
-# Per chunk of lc tokens (T = lc*R rows, ranks folded into time as row tok*R + r):
-#   cs    = cumsum of A*dt over the chunk (threadgroup memory)
+# Threadgroup = (batch, head, PT state rows); 8 threads per row, thread g owns columns [g*N/8, (g+1)*N/8).
+# Per chunk of lc tokens (T = lc*R rows, row tok*R + r):
+#   cs    = cumsum of A*dt over chunk
 #   M     = (q_t . k_s) * [tok_t > tok_s: exp(min(cs_t - cs_s, 0)) * scale_s; tok_t == tok_s: gamma_s; else 0]
-#           (T x T, threadgroup memory: the strictly causal scores plus the same-token R x R block)
-#   Y     = q_t . S_prev (partial over the thread's columns, reduced over the 8 lanes of the row)
+#   Y     = q_t . S_prev (reduced over the row's 8 lanes)
 #   y_t,r = exp(cs_t) Y + sum_s M[t, s] x_s,r(s) + D x_t,r;  gate silu(z mimo_z_r); sum_r * mimo_o_r
 #   S     = exp(cs_end) S + sum_s x_s,r(s) exp(cs_end - cs_s) scale_s k_s
-# Only y (B, L, H*P) and the final state are written to device memory.
-# ---------------------------------------------------------------------------------------------------
 
 _SCAN_SRC = """
     const uint tid = thread_position_in_threadgroup.x;
@@ -607,7 +588,7 @@ _SCAN_SRC = """
 """
 
 _scan_kernel = None
-SCAN_TMAX = 64   # max rows (chunk_size * R) per chunk: M is TMAX^2 fp32 in threadgroup memory
+SCAN_TMAX = 64   # max rows (chunk_size * R) per chunk; M is TMAX^2 fp32 in threadgroup memory
 SCAN_PT = 32     # state rows per threadgroup
 
 
@@ -630,7 +611,7 @@ def scan_eligible(cfg, chunk_size: int) -> bool:
 def chunk_scan_fused(cfg, p: dict, prefix: str, x, z, q_rot, k_rot, a_l, gamma_l, scale_l, S0, prec,
                      chunk_size: int):
     """x, z: (B, L, H, P); q_rot, k_rot: (B, L, R, H, N); a_l, gamma_l, scale_l: (B, L, H); S0: (B, H, P, N).
-    Returns y (B, L, H*P) in prec.dtype (gated, rank-summed: the out_proj input) and the final state."""
+    Returns y (B, L, H*P) in prec.dtype (out_proj input) and final state."""
     Bsz, L, H, P = x.shape
     N, R = cfg.d_state, cfg.mimo_rank
     f32 = lambda t: t.astype(mx.float32)  # noqa: E731
@@ -646,18 +627,13 @@ def chunk_scan_fused(cfg, p: dict, prefix: str, x, z, q_rot, k_rot, a_l, gamma_l
     return y, S
 
 
-# ---------------------------------------------------------------------------------------------------
-# MMA scan (_SCAN2_SRC): the same scan on simdgroup_matrix 8x8 MMA, plus a fused q/k prep kernel.
-#
-# qk_rotate: per-head bias + rotation straight from the compact normalized B/C (B, L, R, N) (shared by
-#   all heads, G = 1) and the angles (B, L, H, S); writes q, k (B, L, R, H, N) once. Replaces the
-#   repeat -> bias -> rotate op chain (several (B, L, R, H, N) fp32 intermediates per layer).
-# the scan: chunks of T = 32 rows (LC = 32 // R tokens). Per chunk, with S (PT x N) in threadgroup
-#   memory: M = Q K^T (lower block-triangle), Y = Q S^T, then mask/decay M, Y *= exp(cs),
-#   Y += M X, gate + rank sum -> y, X <- decayed/scaled X, S = exp(cs_end) S + X^T K.
-#   Inputs are zero-padded to whole chunks: a padded token has a = 0 (decay 1) and x = 0, so the
-#   state and the real tokens' outputs are unchanged.
-# ---------------------------------------------------------------------------------------------------
+# MMA scan (_SCAN2_SRC): same scan on simdgroup_matrix 8x8 MMA, plus fused q/k prep.
+# qk_rotate: per-head bias + rotation from compact normalized B/C (B, L, R, N) (G = 1) and angles
+#   (B, L, H, S); writes q, k (B, L, R, H, N) once, replacing the repeat -> bias -> rotate op chain.
+# scan: chunks of T = 32 rows (LC = 32 // R tokens), S (PT x N) in threadgroup memory:
+#   M = Q K^T (lower block-triangle), Y = Q S^T, mask/decay M, Y *= exp(cs), Y += M X, gate + rank
+#   sum -> y, X <- decayed/scaled X, S = exp(cs_end) S + X^T K.
+#   Zero-padded to whole chunks: padded token has a = 0 (decay 1), x = 0, so outputs unchanged.
 
 _QK_SRC = """
     const uint i = thread_position_in_grid.x;
@@ -828,8 +804,8 @@ _SCAN2_SRC = """
 
 _qk_kernel = _scan2_kernel = None
 SCAN2_ROWS = 32   # T = chunk tokens * R
-SCAN2_PT = 16      # state rows per threadgroup (swept: PT 8-32 x 2-16 simdgroups, M4 Pro)
-SCAN2_NSG = 16     # simdgroups per threadgroup (16 helps the in-scan q/k build most)
+SCAN2_PT = 16      # state rows per threadgroup (swept PT 8-32 x 2-16 simdgroups)
+SCAN2_NSG = 16     # simdgroups per threadgroup (16 helps in-scan q/k build most)
 
 
 def _get_qk_kernel():
@@ -853,8 +829,8 @@ def _get_scan2_kernel():
 
 
 def qk_rotate(cfg, p: dict, prefix: str, Bn: mx.array, Cn: mx.array, angles: mx.array):
-    """Bn, Cn: normalized B/C (B, L, R, N) fp32 (G = 1); angles (B, L, H, S). Returns rotated
-    q, k (B, L, R, H, N) fp32: rotate(C + C_bias), rotate(B + B_bias) per head."""
+    """Bn, Cn: normalized B/C (B, L, R, N) (G = 1); angles (B, L, H, S). Returns q, k (B, L, R, H, N)
+    fp32: rotate(C + C_bias), rotate(B + B_bias) per head."""
     Bsz, L, R, N = Bn.shape
     H = cfg.nheads
     f32 = lambda t: t.astype(mx.float32)  # noqa: E731
@@ -897,18 +873,13 @@ def chunk_scan_mma(cfg, p: dict, prefix: str, x, z, q_rot, k_rot, a_l, gamma_l, 
     return (y if Lp == L else y[:, :L]), S
 
 
-# ---------------------------------------------------------------------------------------------------
-# MMA scan with q/k built inside it (_SCAN3_SRC; no (B, L, R, H, N) q/k arrays in device memory).
-#
-# Per chunk the threadgroup builds its head's rotated q/k rows from the compact normalized B/C
-# (B, L, R, N), the per-head biases and cos/sin of the angles, in NPART column slices of N / NPART
-# (a full T x N Q and K would not fit in 32 KB of threadgroup memory next to the state). Per slice:
-#   M += Q_p K_p^T and Y += Q_p S_p^T (accumulated in simdgroup registers across slices), then
-#   S_p = exp(cs_end) S_p + V^T K_p (V = x_r decayed to the chunk end and scaled, built up front).
-# The rest is as in _SCAN2_SRC: mask/decay M, Y *= exp(cs), Y += M X, gate + rank sum.
-# A MIMO rotation pair (i, N/2 + i) spans two slices: each element reads its partner's raw value
-# from device memory (B/C rows are shared by all heads, so they stay in cache).
-# ---------------------------------------------------------------------------------------------------
+# MMA scan with q/k built inside (_SCAN3_SRC; no (B, L, R, H, N) q/k in device memory).
+# Per chunk, head's rotated q/k rows built from compact B/C, biases and cos/sin of angles, in NPART
+# column slices of N / NPART (full T x N Q and K won't fit in 32 KB next to the state). Per slice:
+#   M += Q_p K_p^T, Y += Q_p S_p^T (in simdgroup registers across slices), then
+#   S_p = exp(cs_end) S_p + V^T K_p (V = x_r decayed to chunk end and scaled, built up front).
+# Rest as in _SCAN2_SRC. A MIMO rotation pair (i, N/2 + i) spans two slices: partner's raw value read
+# from device memory (B/C rows shared by all heads, so cached).
 
 _SCAN3_SRC = """
     const uint sg = simdgroup_index_in_threadgroup;
@@ -1114,8 +1085,8 @@ def scan3_eligible(cfg) -> bool:
 
 
 def chunk_scan_mma_qk(cfg, p: dict, prefix: str, x, z, Bn, Cn, angles, a_l, gamma_l, scale_l, S0, prec):
-    """Like chunk_scan_mma, but from the compact normalized Bn, Cn (B, L, R, N) and the angles
-    (B, L, H, S) instead of per-head rotated q / k."""
+    """chunk_scan_mma from compact normalized Bn, Cn (B, L, R, N) and angles (B, L, H, S) instead of
+    per-head rotated q / k."""
     Bsz, L, H, P = x.shape
     N, R = cfg.d_state, cfg.mimo_rank
     LC = SCAN2_ROWS // R
@@ -1136,11 +1107,11 @@ def chunk_scan_mma_qk(cfg, p: dict, prefix: str, x, z, Bn, Cn, angles, a_l, gamm
     return (y if Lp == L else y[:, :L]), S
 
 
-PREFILL_SCAN = "auto"   # "auto" | "mma_qk" | "mma" | "scalar": which chunk scan the kernel path uses
+PREFILL_SCAN = "auto"   # "auto" | "mma_qk" | "mma" | "scalar": chunk scan for kernel path
 
 
 def prefill_scan(cfg) -> str:
-    """auto: q/k built inside the MMA scan if it fits, else the MMA scan on materialized q/k, else scalar."""
+    """auto: mma_qk if it fits, else mma, else scalar."""
     if PREFILL_SCAN != "auto":
         return PREFILL_SCAN
     return "mma_qk" if scan3_eligible(cfg) else "mma" if scan2_eligible(cfg) else "scalar"

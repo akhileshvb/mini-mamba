@@ -1,8 +1,8 @@
-"""Quantization for the MLX model: fake quantizers for the M.QuantConfig hook points, MLX g64
-weights, GPTQ, Hadamard rotations, and export to real mx.quantized_matmul weights.
+"""Quantization: fake quantizers for M.QuantConfig hook points, g64 weights, GPTQ, Hadamard rotations,
+and export to real mx.quantized_matmul weights.
 
-Weight format "g64" is MLX's affine group quantization (mx.quantize): per row, groups of 64 input
-columns share a scale and a bias. Fake quant = mx.dequantize(mx.quantize(w)).
+"g64": MLX affine group quantization (mx.quantize), per row 64 input columns share scale and bias.
+Fake quant = mx.dequantize(mx.quantize(w)).
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ import numpy as np
 
 from mamba3 import model as M
 
-# Numeric policy of every quantization experiment: fp32 with the angle state wrapped to [0, 2π),
-# so fp32 keeps ~1e-7 rad resolution at any length. Parity tests keep the unwrapped convention.
+# precision for all quant experiments: fp32, angle wrapped to [0, 2π) to keep ~1e-7 rad resolution
+# at any length. Parity tests keep unwrapped convention.
 QUANT_PREC = replace(M.FP32, name="fp32_wrap", wrap_angles=True)
 
 GROUP = 64
@@ -56,9 +56,8 @@ def uniform_fq(absmax: float, bits: int, mode: str):
 
 
 def ef_fq(absmax: float, bits: int, mode: str, stats: dict | None = None):
-    """Error feedback over a sequence x (B, L, C), sequential in L:
-    v_t = x_t + r_{t-1}, q_t = Q(v_t), r_t = v_t - q_t. The error telescopes, so its mean is ~0 even
-    for a biased Q (floor). Over a teacher-forced sequence this equals quantizing step by step."""
+    """Error feedback over x (B, L, C), sequential in L: v_t = x_t + r_{t-1}, q_t = Q(v_t),
+    r_t = v_t - q_t. Error telescopes, so mean ~0 even for biased Q (floor)."""
     qmax = 2 ** (bits - 1) - 1
     delta = absmax / qmax
     rnd = {"rtn": np.round, "floor": np.floor}[mode]
@@ -77,7 +76,7 @@ def ef_fq(absmax: float, bits: int, mode: str, stats: dict | None = None):
 
 
 def per_token_fq(bits: int):
-    """Symmetric b-bit RTN, one dynamic scale per token (absmax over the channel axis)."""
+    """Symmetric b-bit RTN, dynamic scale per token (absmax over channels)."""
     qmax = 2 ** (bits - 1) - 1
 
     def fn(x):
@@ -103,7 +102,7 @@ def ef_per_token_fq(bits: int):
 
 
 def ssm_fq(bits: int):
-    """ssm state: symmetric b-bit, one scale per (batch, head) (absmax over P x N) at each write."""
+    """ssm state: symmetric b-bit, scale per (batch, head) (absmax over P x N) at each write."""
     qmax = 2 ** (bits - 1) - 1
 
     def fn(x):
@@ -126,8 +125,8 @@ def ssm_fq_sr(bits: int, seed: int = 0):
 
 
 def ssm_fq_ef(bits: int, carry: list):
-    """Error feedback on one layer's ssm writes (fp32 residual). The residuals are appended to
-    `carry` so the caller can mx.eval them with the step."""
+    """Error feedback on one layer's ssm writes (fp32 residual). Residuals appended to `carry` so
+    caller can mx.eval them with the step."""
     rtn = ssm_fq(bits)
     r = [None]
 
@@ -141,7 +140,7 @@ def ssm_fq_ef(bits: int, carry: list):
 
 
 def angle_fq(bits: int):
-    """Wrapped angle state: uniform b-bit on [0, 2π); the top code wraps to 0."""
+    """Wrapped angle state: uniform b-bit on [0, 2π); top code wraps to 0."""
     delta = 2 * math.pi / 2 ** bits
     return lambda a: M.wrap_angle(mx.round(a / delta) * delta)
 
@@ -157,7 +156,7 @@ def act_slices(bits: int) -> M.QuantConfig:
 
 
 def with_stats(fn, delta: float, stats: dict):
-    """Wrap a fake quant to accumulate per-channel error moments into `stats`."""
+    """Wrap fake quant to accumulate per-channel error moments into `stats`."""
     def wrapped(x):
         q = fn(x)
         accumulate_error(stats, np.array(q, np.float64) - np.array(x.astype(mx.float32), np.float64), delta)
@@ -173,7 +172,7 @@ def accumulate_error(stats: dict, err: np.ndarray, delta: float) -> None:
 
 
 def error_summary(stats_by_layer: dict) -> dict:
-    """Per-channel bias and std of the error, in quant steps Δ, summarized over (layer, channel)."""
+    """Per-channel error bias and std, in quant steps Δ, summarized over (layer, channel)."""
     biases, stds = [], []
     for s in stats_by_layer.values():
         mean = s["s1"] / s["n"]
@@ -185,8 +184,8 @@ def error_summary(stats_by_layer: dict) -> dict:
 
 
 def calib_absmax(cfg, p, calib, slices, prec=QUANT_PREC) -> dict:
-    """{(layer, slice): absmax of that in_proj slice over the calibration windows}. Identity hooks keep only a
-    running max, one window at a time (recording whole activations does not fit at 1.5B)."""
+    """{(layer, slice): absmax of that in_proj slice over calibration windows}. Identity hooks keep only a
+    running max, one window at a time (recording whole activations doesn't fit at 1.5B)."""
     amax = {}
 
     def hook(key):
@@ -282,7 +281,7 @@ def bias_correction(cfg, p, pq, ids, a_bits: int = 8) -> M.QuantConfig:
 
 def hessians(cfg, p, ids, modules=("mixer.in_proj",), prec=QUANT_PREC, f64: bool = True) -> dict:
     """{(layer, module): Σ u uᵀ} of each Linear's inputs u, one window at a time: float64 numpy, or
-    (f64=False) fp32 MLX arrays summed on the GPU, half the memory (1.5B: ~4 GB instead of ~8)."""
+    (f64=False) fp32 MLX arrays summed on GPU (half the memory)."""
     if not f64:
         return _hessians_f32(cfg, p, ids, modules, prec)
     H, acc = {}, {}
@@ -331,20 +330,20 @@ def group_params(Wg: np.ndarray, bits: np.ndarray) -> tuple[np.ndarray, np.ndarr
 
 
 def group_params_bf16(Wg: np.ndarray, bits: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """As group_params, from the bf16 weights, so scale / bias are what a bf16 QWeight stores."""
+    """As group_params, from bf16 weights, so scale / bias match what a bf16 QWeight stores."""
     _, sc, bi = mx.quantize(mx.array(Wg.astype(np.float32)).astype(BF16), group_size=GROUP, bits=int(bits[0]))
     return np.array(sc.astype(mx.float32), np.float64)[:, 0], np.array(bi.astype(mx.float32), np.float64)[:, 0]
 
 
 def _q(w, s, b, levels):
-    # mx.quantize rounds half up: floor(x + 0.5), not round-half-even.
+    # mx.quantize rounds half up: floor(x + 0.5), not half-even
     return np.clip(np.floor((w - b) / s + 0.5), 0, levels) * s + b
 
 
 def gptq(W: np.ndarray, H: np.ndarray, bits: np.ndarray, damp: float = 0.01, block: int = 128,
          params=group_params) -> np.ndarray:
-    """GPTQ of W (out, in) against H (in, in), per-row bit widths. Each group of 64 columns takes
-    its scale / bias from `params` of the current (error-updated) weights at the group's start."""
+    """GPTQ of W (out, in) against H (in, in), per-row bit widths. Each 64-column group takes scale /
+    bias from `params` of the current (error-updated) weights at group start."""
     W = W.astype(np.float64).copy()
     n = W.shape[1]
     H = H.copy()
@@ -438,8 +437,8 @@ def rotate_residual(cfg, p, Q: np.ndarray) -> dict:
 
 
 def rotate_residual_online(cfg, p, Q: np.ndarray) -> dict:
-    """Residual rotation that keeps the vocab tied: the model rotates E[id] by Q after the gather
-    and back before norm_f (M.RESIDUAL_ROT)."""
+    """Residual rotation keeping vocab tied: model rotates E[id] by Q after gather and back before
+    norm_f (M.RESIDUAL_ROT)."""
     q = _rotate_blocks(cfg, p, mx.array(Q.astype(np.float32)))
     q[M.RESIDUAL_ROT] = mx.array(Q.astype(np.float32))
     mx.eval(q)
@@ -462,7 +461,7 @@ def x_rotate(cfg, p) -> dict:
 
 
 def plain_state_dims(cfg) -> list[int]:
-    """The state dims of B / C that RoPE does not rotate (SISO: 64..127; MIMO: 32..63, 96..127)."""
+    """State dims of B / C that RoPE doesn't rotate (SISO: 64..127; MIMO: 32..63, 96..127)."""
     N, S = cfg.d_state, cfg.num_rope_angles
     if cfg.rotate_pairwise:
         return list(range(2 * S, N))
@@ -471,8 +470,8 @@ def plain_state_dims(cfg) -> list[int]:
 
 
 def state_dim_rotate(cfg, p, dims: list[int]) -> dict:
-    """Hadamard on the state dims `dims` of B / C (see M.state_dim_rotation). Exact in fp32 for
-    dims = plain_state_dims(cfg); mixing dims across rotary pairs is not."""
+    """Hadamard on state dims `dims` of B / C (see M.state_dim_rotation). Exact in fp32 for
+    dims = plain_state_dims(cfg); not if it mixes dims across rotary pairs."""
     N, G = cfg.d_state, cfg.ngroups
     D = np.array(dims)
     Hd = sylvester(len(D)) / np.sqrt(len(D))
@@ -521,8 +520,8 @@ def fp_equivalence(cfg, p, q, ids, decode_steps: int = 16) -> dict:
 
 def quantize_params(params: dict, bits: int = 4, group_size: int = GROUP, embedding: bool = True,
                     embedding_bits: int | None = None, lm_head_bits: int | None = None) -> dict:
-    """RTN via mx.quantize: every 2-D block matrix at `bits`; the embedding at embedding_bits
-    (default bits) or kept if not `embedding`; lm_head tied unless lm_head_bits (untied copy)."""
+    """RTN via mx.quantize: every 2-D block matrix at `bits`; embedding at embedding_bits (default bits)
+    or kept if not `embedding`; lm_head tied unless lm_head_bits (untied copy)."""
     def qw(v, b):
         wq, sc, bi = mx.quantize(v, group_size=group_size, bits=b)
         return M.QWeight(wq, sc, bi, group_size, b, tuple(v.shape))
@@ -548,7 +547,7 @@ def pack_codes(codes: np.ndarray, bits: int) -> mx.array:
     (MLX's packing, checked against mx.quantize at 3 / 4 / 8 bits in tests/test_studies.py)."""
     rows, cols = codes.shape
     out = []
-    for r0 in range(0, rows, PACK_ROWS):     # row blocks: the uint64 bitstream is 64 x bits bytes per code
+    for r0 in range(0, rows, PACK_ROWS):     # row blocks bound memory: bitstream is one uint64 per bit
         c = codes[r0:r0 + PACK_ROWS]
         bitstream = ((c[..., None].astype(np.uint64) >> np.arange(bits, dtype=np.uint64)) & 1).reshape(len(c), -1)
         words = bitstream.reshape(len(c), -1, 32) << np.arange(32, dtype=np.uint64)
@@ -565,8 +564,8 @@ def qweight(codes, scales, biases, bits) -> M.QWeight:
 
 
 def gptq_codes(W: np.ndarray, H: np.ndarray | None, bits: int):
-    """GPTQ (H given) or RTN (H None) on the bf16-scaled g64 grid. Returns (codes, scales (rows,
-    groups), biases, dequantized fp32 weights): GPTQ's own grid, stored without re-quantization."""
+    """GPTQ (H given) or RTN (H None) on bf16-scaled g64 grid. Returns (codes, scales (rows, groups),
+    biases, dequantized fp32 weights): GPTQ's own grid, stored without re-quantization."""
     rows, n = W.shape
     levels = 2 ** bits - 1
     S, B = np.empty((rows, n // GROUP)), np.empty((rows, n // GROUP))
@@ -593,15 +592,13 @@ def gptq_codes(W: np.ndarray, H: np.ndarray | None, bits: int):
 
 def build(cfg, p, cal, block_bits: int, method: str, hadamard: bool, xrot: bool, vocab_bits: int | None = 8,
           H_cache: dict | None = None, fake: bool = True):
-    """Deployable model: block Linears at block_bits (method "rtn" | "gptq", Hessians from the fp32
-    model over `cal`), optional online residual / per-head x Hadamard, tied vocab at vocab_bits
-    (None = bf16). Returns (fake: fp32 params with the dequantized weights dense,
-    real: QWeights with bf16 scales, everything else bf16).
+    """Deployable model: block Linears at block_bits (method "rtn" | "gptq", Hessians from fp32 model
+    over `cal`), optional online residual / per-head x Hadamard, tied vocab at vocab_bits (None = bf16).
+    Returns (fake: fp32 params, dequantized weights dense; real: QWeights with bf16 scales, rest bf16).
 
-    fake=False (lean, for 1.5B on 24 GB): returns (None, real); Hessians are fp32 sums on the GPU
-    (each upcast to float64 for its GPTQ), and each fp32 block weight is dropped once quantized.
-    Pass p as a temporary (e.g. build(cfg, M.load_model(...)[1], ...)) so the unrotated copy is
-    freed after the rotation."""
+    fake=False (lean, for 1.5B on 24 GB): returns (None, real); Hessians are fp32 sums on GPU (each
+    upcast to float64 for its GPTQ), and each fp32 block weight dropped once quantized. Pass p as a
+    temporary (e.g. build(cfg, M.load_model(...)[1], ...)) so the unrotated copy is freed after rotation."""
     base = rotate_residual_online(cfg, p, residual_rotation(cfg.d_model)) if hadamard else dict(p)
     if xrot:
         base = x_rotate(cfg, base)
@@ -650,8 +647,8 @@ def build(cfg, p, cal, block_bits: int, method: str, hadamard: bool, xrot: bool,
 
 
 def rtn_codes_rows(W: mx.array, bits: int, rows: int = 8192, dequantize: bool = True):
-    """gptq_codes(W, None, bits) in blocks of rows (RTN is per row, so the result is the same):
-    the float64 working copies of a 1.5B vocab matrix (128256 x 2048) would need ~10 GB at once."""
+    """gptq_codes(W, None, bits) in row blocks (RTN is per row, so same result): float64 copies of a
+    1.5B vocab matrix (128256 x 2048) would need ~10 GB at once."""
     parts = [gptq_codes(np.array(W[r0:r0 + rows], np.float64), None, bits) for r0 in range(0, W.shape[0], rows)]
     codes = np.concatenate([c.astype(np.uint8) for c, _, _, _ in parts])
     S, B = np.concatenate([s for _, s, _, _ in parts]), np.concatenate([b for _, _, b, _ in parts])
@@ -660,13 +657,13 @@ def rtn_codes_rows(W: mx.array, bits: int, rows: int = 8192, dequantize: bool = 
 
 
 def save_deploy(real: dict, cfg_json: Path, dst: Path, meta: dict) -> None:
-    """Write a build() "real" model: model.safetensors (each QWeight as <key>.wq / .scales / .biases),
-    deploy.json (meta + each QWeight's group size, bits, shape), and the source config.json."""
+    """Write build()'s "real" model: model.safetensors (QWeight as <key>.wq / .scales / .biases),
+    deploy.json (meta + each QWeight's group size, bits, shape), source config.json."""
     dst.mkdir(parents=True, exist_ok=True)
     arrays, qmeta = {}, {}
     for k, v in real.items():
         if k == "lm_head.weight":
-            continue                                   # tied: = the embedding (checked by load_deploy)
+            continue                                   # tied: = embedding (asserted below)
         if isinstance(v, M.QWeight):
             arrays[f"{k}.wq"], arrays[f"{k}.scales"], arrays[f"{k}.biases"] = v.wq, v.scales, v.biases
             qmeta[k] = {"group_size": v.group_size, "bits": v.bits, "shape": list(v.shape)}
@@ -679,7 +676,7 @@ def save_deploy(real: dict, cfg_json: Path, dst: Path, meta: dict) -> None:
 
 
 def load_deploy(src: Path):
-    """(Config, params) of a save_deploy directory, dtypes as saved, lm_head tied to the embedding."""
+    """(Config, params) of a save_deploy dir, dtypes as saved, lm_head tied to embedding."""
     src = Path(src)
     qmeta = json.loads((src / "deploy.json").read_text())["qweights"]
     arrays = mx.load(str(src / "model.safetensors"))
@@ -706,7 +703,7 @@ def dense_bf16(fake: dict) -> dict:
 
 
 def weight_exactness(real: dict, fake: dict) -> float:
-    """max |dequantize(real QWeight) - fake weight|: 0 = the kernel runs exactly the fake-quant weights."""
+    """max |dequantize(real QWeight) - fake weight|: 0 = kernel runs exactly the fake-quant weights."""
     worst = 0.0
     for k, v in real.items():
         if isinstance(v, M.QWeight) and k != "lm_head.weight":
@@ -716,9 +713,8 @@ def weight_exactness(real: dict, fake: dict) -> float:
 
 
 def save_qparams(path, params: dict, meta: dict | None = None) -> None:
-    """Save a params dict with QWeights (wq / scales / biases + bits, group size and shape in
-    qmeta.json) to a directory: weights.safetensors, qmeta.json, and config.json copied from the
-    source model's directory when meta has "model"."""
+    """Save params with QWeights to a dir: weights.safetensors (wq / scales / biases), qmeta.json
+    (bits, group size, shape), and source model's config.json when meta has "model"."""
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
     flat, qmeta = {}, {}
@@ -737,7 +733,7 @@ def save_qparams(path, params: dict, meta: dict | None = None) -> None:
 
 
 def load_qparams(path) -> dict:
-    """Inverse of save_qparams; the tied lm_head points at the embedding."""
+    """Inverse of save_qparams; tied lm_head points at embedding."""
     path = Path(path)
     flat = mx.load(str(path / "weights.safetensors"))
     qmeta = json.loads((path / "qmeta.json").read_text())["weights"]

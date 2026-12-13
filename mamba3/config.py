@@ -20,15 +20,15 @@ class Config:
     rope_fraction: float
     A_floor: float
     mimo_rank: int = 1         # R; SISO is R = 1 with no mimo_x/z/o parameters
-    mimo: bool = False         # is_mimo in config.json; stays True for a MIMO model truncated to R = 1
+    mimo: bool = False         # is_mimo in config.json; stays True for MIMO model truncated to R = 1
     fused_add_norm: bool = True  # False for the MIMO checkpoint (only affects bf16 rounding, §8)
-    chunk_size: int = 64       # CUDA prefill chunk length (64 SISO, 16 MIMO); our scan accepts any
+    chunk_size: int = 64       # CUDA prefill chunk length (64 SISO, 16 MIMO); our scan takes any
     norm_eps: float = 1e-5     # norm_epsilon default in mixer_seq_simple.create_block
     bc_norm_eps: float = 1e-5  # Mamba3.B_norm / C_norm
-    layer_ranks: tuple | None = None  # per-layer MIMO rank after structural rank pruning (eval/rank.py prune)
+    layer_ranks: tuple | None = None  # per-layer MIMO rank after rank pruning (eval/rank.py prune)
 
     def layer(self, i: int) -> "Config":
-        """The config layer i runs with: mimo_rank = layer_ranks[i] if per-layer ranks are set."""
+        """Config for layer i: mimo_rank = layer_ranks[i] if per-layer ranks are set."""
         if self.layer_ranks is None:
             return self
         from dataclasses import replace
