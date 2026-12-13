@@ -31,7 +31,7 @@ in bf16 it can differ only at near-tied logits). Details: [Fast 1.5B decoding](#
 git clone https://github.com/akhileshvb/mini-mamba && cd mini-mamba
 ./reproduce.sh setup     # venv, dependencies, the four checkpoints (~13 GB with the MLX copies), eval data
 ./reproduce.sh test      # test suite, ~7 min
-./reproduce.sh figures   # every figure and the poster, from the committed results
+./reproduce.sh figures   # every figure, from the committed results
 ```
 
 Needs Apple silicon and Python 3.13 ([uv](https://docs.astral.sh/uv/) is used if installed). On Linux with an
@@ -66,9 +66,8 @@ each group to `logs/<group>.log` and lists failed commands at the end. Groups:
 | `fast`           | W4 1.5B targets (calibrated on the model's own samples), certified head, fastest decoder | `1.5b/fast/`, `1.5b/fast_mimo/`                       |
 | `naive_baseline` | the fp32 out-of-the-box baseline, and every speedup against both baselines               | `1.5b/naive_baseline/`                                  |
 
-`./reproduce.sh figures` then rebuilds `results/poster/` (`scripts/poster_figures.py`,
-`scripts/poster_deck_figures.py`), the filled poster `docs/poster/poster.pptx` (`scripts/poster_fill.py`) and
-the paper figures (`python -m paper_figures`, into `paper_figures/figures/`).
+`./reproduce.sh figures` then rebuilds `results/poster/` (`scripts/poster_figures.py`) and the paper
+figures (`python -m paper_figures`, into `paper_figures/figures/`).
 
 Rows that compare against the community mlx-lm Mamba-3 port (ml-explore/mlx-lm#1021) need it installed;
 the command is printed at the end of `setup`. Without it those rows are skipped. Timings move with
@@ -80,12 +79,11 @@ machine load: close other apps before running speed experiments.
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | [`mamba3/`](mamba3/)                               | the model and everything built on it (below)                                              |
 | [`eval/`](eval/)                                   | one module per experiment; each writes into `results/`                                  |
-| [`scripts/`](scripts/)                             | W4 weight build, calibration data, poster figures, golden-file tools                      |
+| [`scripts/`](scripts/)                             | W4 weight build, calibration data, result figures, golden-file tools                        |
 | [`paper_figures/`](paper_figures/)                 | paper figures from `results/`                                                           |
 | [`demo/`](demo/)                                   | live side-by-side demo                                                                    |
 | [`tests/`](tests/)                                 | tests against the CUDA golden outputs, PyTorch reference and op-by-op path                |
 | [`results/`](results/)                             | every measured number (json/csv) and plot                                                 |
-| [`docs/poster/`](docs/poster/)                     | the poster and its template                                                               |
 | [`third_party/mamba_ref/`](third_party/mamba_ref/) | verbatim upstream `mamba_ssm` files, read-only, cited by `file:line` in code comments |
 
 `mamba3/`:

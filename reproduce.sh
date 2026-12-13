@@ -3,7 +3,7 @@
 #
 #   ./reproduce.sh setup                 Python env, model weights (4 checkpoints, ~13 GB) and eval data
 #   ./reproduce.sh test                  test suite (~7 min; tests whose inputs are missing are skipped)
-#   ./reproduce.sh figures               every figure and the poster from the committed results/ (~2 min)
+#   ./reproduce.sh figures               every figure from the committed results/ (~1 min)
 #   ./reproduce.sh experiments [GROUP..] rerun experiments and overwrite results/ (all groups: most of a day)
 #   ./reproduce.sh list                  the experiment groups and their commands
 #   ./reproduce.sh demo                  live side-by-side demo (needs the `fast` group's weights)
@@ -182,8 +182,6 @@ figures() {
   : >"$LOG"
   echo "[figures]"
   run scripts.poster_figures
-  run scripts.poster_deck_figures
-  run scripts.poster_fill
   run paper_figures
 }
 

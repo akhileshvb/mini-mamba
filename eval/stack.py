@@ -1,5 +1,5 @@
 """Each method alone and combined on one model, measured the same way: decode speed, prefill, and
-memory (the data of the poster's speed and memory graphs).
+memory.
 
     python -m eval.quant_study deploy_save --models mimo-1.5b siso-1.5b --lean --out results/1.5b   # first: W4 deploy weights
     python -m eval.stack --models mimo-1.5b siso-1.5b --out results/1.5b
