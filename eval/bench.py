@@ -1,12 +1,12 @@
 """Latency / memory benchmark of the MLX model.
 
     python -m eval.bench [--models siso-187m mimo-187m] [--precisions native_bf16 fp32 native_fp16 cuda_bf16]
-    python -m eval.bench --precisions native_bf16 native_bf16_kernels   # + the fused Metal kernels
+    python -m eval.bench --precisions native_bf16 native_bf16_kernels   # + fused Metal kernels
 
-Per (model, precision): chunked prefill at 128 / 1024 / 4096 (last-position logits only) and the
-step loop at 128; decode ms/token (median of 256 after 16 warmup, from a 128-token prefill), eager,
-compiled, and compiled + pipelined (async_eval; mean over 256); peak memory; weight bytes; analytic decode FLOPs. cuda_bf16 is fp32 compute plus
-emulated rounding, so it measures emulation overhead, not bf16 speed.
+Per (model, precision): chunked prefill at 128 / 1024 / 4096 (last-position logits) and step loop at 128;
+decode ms/token (median of 256 after 16 warmup, 128-token prefill), eager, compiled, and compiled + pipelined
+(async_eval; mean over 256); peak memory; weight bytes; analytic decode FLOPs. cuda_bf16 is fp32 compute plus
+emulated rounding: measures emulation overhead, not bf16 speed.
 """
 
 from __future__ import annotations
@@ -58,8 +58,7 @@ def _prefill_last_logits(cfg, p, ids, prec, loop=False):
 
 
 def weight_bytes(p: dict) -> dict:
-    """Stored bytes per component. A tied lm_head (same array as the embedding) is counted once; an
-    untied one (e.g. quantized separately) is its own component."""
+    """Stored bytes per component; tied lm_head (same array as embedding) counted once."""
     tied = p["lm_head.weight"] is p["backbone.embedding.weight"]
     emb_name = "embedding (= tied lm_head)" if tied else "embedding"
     groups = {emb_name: 0, **({} if tied else {"lm_head": 0}), "ssm_mixers": 0, "mlps": 0, "norms": 0}
@@ -78,9 +77,9 @@ def weight_bytes(p: dict) -> dict:
 
 
 def decode_flops(cfg) -> dict:
-    """FLOPs per decode token (2 per multiply-add), from the shapes. The SSM core per layer and head,
-    with R ranks (SISO R = 1): two sums of R outer products P x N (current and previous token) and the
-    state decay, R readouts S·q_r (P x N each), R-fold x/z/out projections and gates (O(R·P))."""
+    """FLOPs per decode token (2 per multiply-add), from shapes. SSM core per layer and head, R ranks
+    (SISO R = 1): two sums of R outer products P x N (current and previous token), state decay, R readouts
+    S·q_r (P x N each), R-fold x/z/out projections and gates (O(R·P))."""
     H, P, N, R, D = cfg.nheads, cfg.headdim, cfg.d_state, cfg.mimo_rank, cfg.d_model
     d_in_proj = sum(cfg.split_sizes)
     hidden = (cfg.d_intermediate + 127) // 128 * 128          # GatedMLP multiple_of=128 (mlp.py:23)
@@ -106,9 +105,9 @@ def bench_prefill(cfg, p, prec, L, loop=False, reps=N_PREFILL_REPS) -> dict:
 
 
 def bench_decode(cfg, p, prec, prompt_len=128, compiled=False, pipelined=False, batch=1) -> dict:
-    """Greedy decode ms/token. Default: each step is evaluated (mx.eval) before the next is built,
-    timed per step (median). pipelined: step t+1 is queued with mx.async_eval before blocking on
-    token t (mamba3/generate.py), so steps overlap with Python; timed as total / tokens."""
+    """Greedy decode ms/token. Default: each step mx.eval'd before next is built, timed per step (median).
+    pipelined: step t+1 queued with mx.async_eval before blocking on token t (as in mamba3/generate.py);
+    timed as total / tokens."""
     ids = mx.array(np.random.default_rng(0).integers(0, cfg.vocab_size, (batch, prompt_len)))
     logits, cache = _prefill_last_logits(cfg, p, ids, prec)
     tok = mx.argmax(logits, axis=-1)
@@ -117,7 +116,7 @@ def bench_decode(cfg, p, prec, prompt_len=128, compiled=False, pipelined=False, 
         return _bench_decode_pipelined(step, tok, cache, compiled, prompt_len, batch)
     mx.reset_peak_memory()
     times = []
-    for i in range(DECODE_WARMUP + DECODE_TOKENS):    # warmup also absorbs the compile
+    for i in range(DECODE_WARMUP + DECODE_TOKENS):    # warmup absorbs compile
         t0 = time.perf_counter()
         _, logits, cache = step(tok, cache)
         tok = mx.argmax(logits, axis=-1)
@@ -144,7 +143,7 @@ def _bench_decode_pipelined(step, tok, cache, compiled, prompt_len, batch) -> di
     t0 = time.perf_counter()
     for _ in range(DECODE_TOKENS):
         new, cache = nxt(tok, cache)
-        tok.tolist()                         # the host reads token t while step t + 1 runs
+        tok.tolist()                         # host reads token t while step t + 1 runs
         tok = new
     mx.eval(tok)
     ms = (time.perf_counter() - t0) / DECODE_TOKENS * 1e3
@@ -174,7 +173,7 @@ def main():
 def run_one(report: dict, model: str, prec_name: str) -> None:
     prec = M.PRECISIONS[prec_name]
     name = f"{model}/{prec_name}"
-    # Load each (model, policy) on its own so nothing else is resident during its measurements.
+    # one (model, policy) resident at a time
     mx.clear_cache()
     cfg, p = M.load_model(f"weights/{model}-mlx", prec=prec)
     mx.clear_cache()

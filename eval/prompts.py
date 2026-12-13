@@ -1,8 +1,7 @@
-"""A held-out, mixed-domain prompt suite for decoding-speed studies (not WikiText, never tuned on).
+"""Held-out mixed-domain prompt suite for decoding-speed studies (not WikiText, never tuned on).
 
-Base-model prompts: the start of a document of each kind, so the continuation is in that domain.
-Speculative decoding speed depends on how predictable the continuation is (code, lists and quoted text
-are easy; open prose is hard), so a speedup is reported per category and overall, never on one domain.
+Base-model prompts: start of a document of each kind. Speculative speedup depends on how predictable the
+continuation is, so it is reported per category and overall.
 """
 
 PROMPTS: dict[str, list[str]] = {
@@ -42,7 +41,7 @@ PROMPTS: dict[str, list[str]] = {
         "El cambio climático es uno de los mayores desafíos",
         "Die Geschichte der Stadt Berlin beginnt im",
     ],
-    "rewrite": [   # continuation that should reuse the given text (summaries, edits, quotes)
+    "rewrite": [   # continuation should reuse given text (summaries, edits, quotes)
         "Original: The meeting has been moved from Tuesday at 3pm to Thursday at 11am in room 204.\n"
         "Rewritten more formally: The meeting",
         "Text: Mitochondria are organelles that produce most of the chemical energy needed to power the "

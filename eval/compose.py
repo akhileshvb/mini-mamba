@@ -1,38 +1,34 @@
-"""Composable context caches: can cached documents be appended to a context without a forward pass?
-(mamba3/compose.py)
+"""Composable context caches (mamba3/compose.py): can cached documents be appended to a context without
+a forward pass?
 
     python -m eval.compose --models siso-1.5b siso-187m
 
-Three parts.
+decay      dependence of a document's decay product on what precedes it: sum of log alpha over a 512-token
+           document after prefixes of 1 (BOS) .. 4096 tokens, and after other text of same length. Over
+           heads that carry state across the document.
 
-decay      How a document's decay product depends on what precedes it: sum of log alpha over a 512-token
-           document after prefixes of 1 (BOS) .. 4096 tokens, and after a different text of the same
-           length. Over the heads that carry state across the document.
-
-quality    The context is [preamble G (1024 tokens), D1, ..., Dn]. The state after it is built by
+quality    context [preamble G (1024 tokens), D1, ..., Dn]; state after it built by
              true                 running the model over all of it
-             warm segment         append() of segments recorded after G itself
+             warm segment         append() of segments recorded after G
              warm, other text     ... recorded after a different preamble text (64 .. 2048 tokens)
              BOS segment          ... recorded after BOS only
-             blank segment        ... recorded from a blank state: the published composition
-                                  (State Soup A-decay mixing, CASO, HYPIC), plus Mamba-3's rotation
-             last document only   S(G, Dn): what LinearKV keeps
-             state average        mean of S(G, Di) over the documents (soup); angle, k, v of the last
+             blank segment        ... recorded from blank state: published composition, plus Mamba-3 rotation
+             last document only   S(G, Dn)
+             state average        mean of S(G, Di) over documents (soup); angle, k, v of the last
              preamble only        S(G)
-             true, minus ...      the true state with the earlier documents' decayed writes removed
-                                  (a check of where the memory is, not a method)
-           and scored by
-             recall    NLL / top-1 of tokens 96..256 of each document after re-reading its first 96
-                       (how much of each document the state still holds); "kept" is the share of the
-                       true state's gain over the preamble-only state, on the documents before the
-                       last one (the last one is in every method's state)
-             unseen    NLL of 256 tokens of new text right after the context, and KL to the true state's
-                       predictions there (how much the state is off as a context)
-           Documents: WikiText-103 test (n = 2, 4, 8), and python source of this repository (n = 4)
-           after a python preamble and after the WikiText preamble. Nothing is fitted to any of it.
+             true, minus ...      true state minus earlier documents' decayed writes
+                                  (locates the memory; not a method)
+           scored by
+             recall    NLL / top-1 of tokens 96..256 of each document after re-reading its first 96;
+                       "kept" = share of true state's gain over preamble-only state, on documents before
+                       the last (last is in every method's state)
+             unseen    NLL of 256 tokens of new text right after the context, and KL to true state's
+                       predictions there
+           Documents: WikiText-103 test (n = 2, 4, 8) and this repo's python source (n = 4), after a python
+           preamble and after the WikiText preamble. Nothing fitted to any of it.
 
-latency    One sequence: prefill of the documents against the append chain from segments in memory,
-           and the size / unpack time of segments stored with the state codec.
+latency    one sequence: prefill of the documents vs append chain from in-memory segments, and size / unpack
+           time of segments stored with the state codec.
 """
 
 from __future__ import annotations
@@ -55,7 +51,7 @@ PREC = M.NATIVE_BF16_K
 F32 = mx.float32
 LD, PROBE, SCORE, UNSEEN = 512, 96, 160, 256
 DOC0, DECAY0, PRE0, OTHER0 = 4096, 200_000, 250_000, 268_000      # token offsets into WikiText-103 test
-PREAMBLE = 1024                                                    # tokens before the documents
+PREAMBLE = 1024                                                    # tokens before documents
 PREFIXES = (1, 64, 256, 512, 1024, 2048, 4096)                     # decay study: tokens before a document
 CODE_DOCS = 100_000                                                # source tokens used for documents
 
@@ -76,7 +72,7 @@ def code_ids() -> np.ndarray:
 
 
 def code(n: int, length: int) -> np.ndarray:
-    """n documents spread over the first CODE_DOCS tokens of the source (the rest is preamble text)."""
+    """n documents spread over first CODE_DOCS source tokens (rest is preamble text)."""
     ids = code_ids()[:CODE_DOCS]
     step = (len(ids) - length) // n
     if step < length:
@@ -92,11 +88,11 @@ def code_pre(start: int, n: int, length: int) -> np.ndarray:
     return np.concatenate([np.full((n, 1), BOS, np.int32), ids[:n * k].reshape(n, k)], 1).astype(np.int32)
 
 
-ROW_TOKENS = 16_384          # tokens per forward call: mimo-1.5b's rank-4 intermediates at 8 x 4096 need > 24 GB
+ROW_TOKENS = 16_384          # per forward call: mimo-1.5b rank-4 intermediates at 8 x 4096 need > 24 GB
 
 
 def _groups(ids) -> list[tuple[int, int]]:
-    """Row ranges of ids (B, L) with at most ROW_TOKENS tokens each (the contexts are independent)."""
+    """Row ranges of ids (B, L) with <= ROW_TOKENS tokens each (contexts are independent)."""
     n = max(1, ROW_TOKENS // ids.shape[1])
     return [(a, min(a + n, ids.shape[0])) for a in range(0, ids.shape[0], n)]
 
@@ -171,8 +167,8 @@ def chain(cfg, p, base: M.Cache, segs: list[C.Segment]) -> M.Cache:
 
 def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray, gain: np.ndarray, full: bool,
             G: np.ndarray, other_pre) -> list[dict]:
-    """docs: (NB, ND, LD); unseen: (NB, UNSEEN + 1); G: (NB, PREAMBLE) the context's preamble; other_pre(LG): a
-    different preamble text of LG tokens."""
+    """docs: (NB, ND, LD); unseen: (NB, UNSEEN + 1); G: (NB, PREAMBLE) preamble; other_pre(LG): different
+    preamble text of LG tokens."""
     NB, ND, _ = docs.shape
     E = p["lm_head.weight"].astype(F32)
     cG = run(cfg, p, G)
@@ -219,7 +215,7 @@ def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray,
     score("state average (soup)", tuple(M.LayerState(angle=last[i].angle, k=last[i].k, v=last[i].v,
           ssm=(sum(c[i].ssm.astype(F32) for c in each) / ND).astype(last[i].ssm.dtype)) for i in range(cfg.n_layer)))
     del each
-    # where the memory is: take out of the true state what the earlier documents wrote, decayed over the last one
+    # locate memory: remove from true state earlier documents' writes, decayed over the last one
     seg_prev, prev = segment(cfg, p, np.concatenate(D[:-1], 1), cG)
     seg_last, _ = segment(cfg, p, D[-1], prev)
     score("true, minus the earlier documents' decayed state", tuple(M.LayerState(angle=st.angle, k=st.k, v=st.v, ssm=(
@@ -233,7 +229,7 @@ def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray,
     for LG in ((64, 256, PREAMBLE, 2048) if full else (PREAMBLE,)):
         other = run(cfg, p, other_pre(LG))
         score(f"warm segment, other preamble text ({LG} tokens)", chain(cfg, p, cG, [segment(cfg, p, d, other)[0] for d in D]))
-    if full:                                                  # segments through the codec, one sequence at a time
+    if full:                                                  # segments through codec, one sequence at a time
         one = lambda s, b: C.Segment(tuple(M.LayerState(*(a[b:b + 1] for a in st.arrays())) for st in s.state),  # noqa: E731
                                      tuple(x[b:b + 1] for x in s.logdec), tuple(x[b:b + 1] for x in s.lead), s.tokens)
         for theta in (1e-3, 3e-3):
@@ -311,10 +307,10 @@ def main():
                     w = wiki(DOC0, NB * (ND + 1), LD).reshape(NB, ND + 1, LD)
                     q += quality(cfg, p, model, "wiki", w[:, :ND], w[:, ND, :UNSEEN + 1], gain, ND == 4, wiki_G, wiki_other)
             w = code(NB * 5, LD).reshape(NB, 5, LD)
-            if "code" in args.scenarios:                      # python documents after a python preamble
+            if "code" in args.scenarios:                      # python docs after python preamble
                 q += quality(cfg, p, model, "code", w[:, :4], w[:, 4, :UNSEEN + 1], gain, False,
                              code_pre(0, NB, PREAMBLE), lambda LG: code_pre(NB * PREAMBLE, NB, LG))
-            if "code-after-wiki" in args.scenarios:           # python documents after the WikiText preamble
+            if "code-after-wiki" in args.scenarios:           # python docs after WikiText preamble
                 q += quality(cfg, p, model, "code after a wiki preamble", w[:, :4], w[:, 4, :UNSEEN + 1], gain, False, wiki_G, wiki_other)
             res["quality"] = q
             write_csv(args.out / f"{model}.csv", [{k: v for k, v in r.items() if k != "recall_nll_per_doc"} for r in q])

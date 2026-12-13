@@ -3,10 +3,10 @@
     python -m eval.rank contrib   # per (layer, head, rank): contribution norm and one-component ablation KL
     python -m eval.rank prune     # pruning without retraining: per-head (masked) and per-layer (structural, timed)
 
-Removing a rank component (layer i, head h, rank r) = mimo_x[h, r] = mimo_o[h, r] = 0. Per-layer
-pruning removes (layer, rank) pairs in order of summed single-component KL (results/rank_contrib.csv,
-so run contrib first), keeping >= 1 rank per layer, and truncates the weights (Config.layer_ranks).
-A per-head variable rank has no efficient kernel here, so masked components still cost compute.
+Removing rank component (layer i, head h, rank r): mimo_x[h, r] = mimo_o[h, r] = 0. Per-layer pruning
+removes (layer, rank) pairs in order of summed single-component KL (results/rank_contrib.csv: run contrib
+first), keeping >= 1 rank per layer, and truncates weights (Config.layer_ranks). No efficient kernel for
+per-head variable rank, so masked components still cost compute.
 """
 
 from __future__ import annotations
@@ -30,9 +30,9 @@ WIN, SKIP = 2080, 2
 
 
 def contribution_norms(cfg, p, ids) -> tuple[np.ndarray, np.ndarray]:
-    """(L, H, R) RMS-over-tokens norm of each rank's term in the mixer output, and the same divided
-    by the RMS norm of the full mixer output. One window at a time: a recorded forward keeps every
-    layer's full-sequence intermediates alive (~3 GB per 2080-token window for MIMO)."""
+    """(L, H, R) RMS-over-tokens norm of each rank's term in mixer output, and same divided by RMS norm of
+    full mixer output. One window at a time: recorded forward keeps every layer's full-sequence
+    intermediates alive (~3 GB per 2080-token window for MIMO)."""
     H, P, R = cfg.nheads, cfg.headdim, cfg.mimo_rank
     sq, tot = np.zeros((cfg.n_layer, H, R)), np.zeros(cfg.n_layer)
     for w in range(ids.shape[0]):
@@ -190,8 +190,8 @@ def truncate_layers(cfg, p, keep: list[list[int]]):
 
 
 def layer_budget(imp: np.ndarray, n_remove: int) -> list[list[int]]:
-    """imp: (L, R) summed importance. Remove the n_remove least important (layer, rank) pairs,
-    keeping >= 1 rank per layer. Returns, per layer, the kept ranks (sorted)."""
+    """imp: (L, R) summed importance. Remove n_remove least important (layer, rank) pairs, keeping >= 1
+    rank per layer. Returns kept ranks per layer (sorted)."""
     L, R = imp.shape
     removed = {i: set() for i in range(L)}
     for flat in np.argsort(imp, axis=None):

@@ -6,22 +6,20 @@
     python -m eval.state_decay throughput  # decode ms/step vs batch: fused / split fp32 state vs int8 / int8+int4
     python -m eval.state_decay stability   # is the per-head decay statistic a property of the model or the text?
 
-Theory: the ssm state is h_t = α_t h_{t-1} + update. A rounding error injected at every write decays
-like the state, so its variance builds up by g_t = 1 + α_t² g_{t-1} (= 1 / (1 - α²) for constant α).
-Heads that forget slowly (α -> 1) should accumulate more error and be more sensitive.
+ssm state h_t = α_t h_{t-1} + update: rounding error injected at every write decays like the state, so its
+variance builds up by g_t = 1 + α_t² g_{t-1} (= 1 / (1 - α²) for constant α). Slow-forgetting heads
+(α -> 1) should accumulate more error.
 
-1. stats: teacher-forced decode on WikiText-103 test; per (layer, head): mean log α, mean g_t.
-2. per head: only that head's ssm state is fake-quantized (b-bit RTN, absmax scale over P x N) on
-   every decode write; everything else fp32. KL(fp || quantized) and ΔNLL vs the unquantized model.
-3. Spearman rank correlation of the per-head KL with mean g and with mean α.
-
-alloc: decay statistics from WikiText-103 train (calibration), evaluation on test. Every head's ssm
-state is fake-quantized on every write at b_h bits:
+sens: teacher-forced decode on WikiText-103 test; per (layer, head) mean log α and mean g_t. Per head, only
+  that head's ssm state fake-quantized (b-bit RTN, absmax scale over P x N) on every decode write, rest fp32:
+  KL(fp || quantized) and ΔNLL vs unquantized. Spearman of per-head KL with mean g and with mean α.
+alloc: decay statistics from WikiText-103 train (calibration), eval on test. Every head's ssm state
+  fake-quantized on every write at b_h bits:
   uniform   b_h = b
   decay     b_h = clip(round(b0 + ½ log2 g_h), lo, 16)   (one bit per 4x error-variance gain)
-  shuffled  the decay bit vector randomly permuted across (layer, head): same bit budget and bit
-            histogram, assignment unrelated to decay (control)
-Average bits = mean of b_h over heads (every head's state has the same P x N size).
+  shuffled  decay bit vector randomly permuted across (layer, head): same bit budget and histogram,
+            assignment unrelated to decay (control)
+Average bits = mean of b_h over heads (every head's state is P x N).
 """
 
 from __future__ import annotations
@@ -42,11 +40,11 @@ from mamba3 import model as M
 from mamba3.quant import QUANT_PREC, ssm_fq
 
 
-LOAD_PREC = {"fp32": M.FP32, "bf16": M.NATIVE_BF16}   # weight storage at load (bf16: half the memory, e.g. 1.5B)
+LOAD_PREC = {"fp32": M.FP32, "bf16": M.NATIVE_BF16}   # weight storage at load (bf16: half memory, e.g. 1.5B)
 
 
 def decay_stats(cfg, p, ids) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Per (layer, head): mean log α, mean g_t (error-variance gain), mean ‖h‖_F over the decode."""
+    """Per (layer, head): mean log α, mean g_t (error-variance gain), mean ‖h‖_F over decode."""
     L, H = cfg.n_layer, cfg.nheads
     seen: dict[int, dict] = {i: {} for i in range(L)}
 
@@ -95,9 +93,8 @@ def one_head_fq(bits: int, head: int, H: int):
 
 
 def bits_fq(bits: np.ndarray, stochastic: bool = False, seed: int = 0, group: str = "head"):
-    """ssm_fq with one bit width per head; bits: (H,) ints (>= 17 means leave unquantized).
-    stochastic: round down or up with probability given by the fraction (unbiased).
-    group: absmax scale over the head's (P, N) state ("head") or over each row of N ("row")."""
+    """ssm_fq with one bit width per head; bits: (H,) ints (>= 17: unquantized). stochastic: unbiased
+    stochastic rounding. group: absmax scale over head's (P, N) state ("head") or each row of N ("row")."""
     b = np.asarray(bits)
     qmax = mx.array((2.0 ** (np.minimum(b, 16) - 1) - 1).reshape(1, -1, 1, 1), mx.float32)
     keep = mx.array((b >= 17).reshape(1, -1, 1, 1))
@@ -126,7 +123,7 @@ def decay_bits(gain: np.ndarray, b0: float, coef: float = 0.5, lo: int = 2, hi: 
 
 
 def decay_bits_at(gain: np.ndarray, target: float, coef: float) -> np.ndarray:
-    """decay_bits with b0 chosen so the average is as close to `target` as rounding allows."""
+    """decay_bits with b0 chosen so average is as close to `target` as rounding allows."""
     cands = [decay_bits(gain, b0, coef) for b0 in np.arange(-8, 16, 0.01)]
     return min(cands, key=lambda b: abs(b.mean() - target))
 
@@ -241,8 +238,8 @@ def model_gain(cfg, p, model: str, out: Path, cal_windows: int = 2, cal_len: int
 
 
 def class_bits(gain: np.ndarray, frac4: float, order: np.ndarray | None = None) -> np.ndarray:
-    """int8 everywhere, int4 for a fraction of the heads: the fastest-forgetting ones (lowest gain),
-    or those first in `order` (e.g. a random permutation, the control)."""
+    """int8 everywhere, int4 for a fraction of heads: fastest-forgetting (lowest gain), or first in `order`
+    (e.g. random permutation, the control)."""
     order = np.argsort(gain.ravel()) if order is None else order
     bits = np.full(gain.size, 8)
     bits[order[:int(round(frac4 * gain.size))]] = 4
@@ -255,7 +252,7 @@ def kernel_configs(gain, rng):
 
 
 def main_kernel(args):
-    """Teacher-forced decode with the quantized-state kernel vs the same kernels with an fp32 state."""
+    """Teacher-forced decode with quantized-state kernel vs same kernels with fp32 state."""
     from dataclasses import replace
     from mamba3 import qstate as Q
     prec = replace(M.FP32_K if args.kernel_prec == "fp32" else M.NATIVE_BF16_K, wrap_angles=True)
@@ -337,7 +334,7 @@ def main_throughput(args):
 
 
 def stability_corpora(n: int, L: int) -> dict[str, list[np.ndarray]]:
-    """Token windows (no BOS) from WikiText test and from text unlike the WikiText-train calibration."""
+    """Token windows (no BOS) from WikiText test and from text unlike WikiText-train calibration."""
     rng, tok, wt = np.random.default_rng(0), tokenizer(), wikitext_ids()
     files = sorted(glob.glob(str(Path(np.__file__).parent / "linalg" / "*.py"))) + sorted(glob.glob(str(Path(np.__file__).parent / "lib" / "*.py")))
     code = np.array(tok("".join(open(f).read() for f in files), add_special_tokens=False).input_ids)
@@ -350,15 +347,15 @@ def stability_corpora(n: int, L: int) -> dict[str, list[np.ndarray]]:
 
 
 def main_stability(args):
-    """Per-head mean gain g on each corpus vs the WikiText-train calibration: rank correlation, overlap of the
-    int4 set (fastest 40%), and the largest g among the calibration's int4 heads (what int4 must tolerate)."""
+    """Per-head mean gain g on each corpus vs WikiText-train calibration: rank correlation, overlap of int4
+    set (fastest 40%), and largest g among calibration's int4 heads (what int4 must tolerate)."""
     corpora = stability_corpora(args.windows, args.len)
     rows, per_head = [], {}
     for model in args.models:
         cfg, p = M.load_model(f"weights/{model}-mlx", prec=LOAD_PREC[args.load_prec])
         if args.load_prec == "fp32":
             g_cal = model_gain(cfg, p, model, Path("results")).ravel()
-        else:      # calibrate at the same weight precision as the test corpora (not the cached fp32 gain)
+        else:      # calibrate at same weight precision as test corpora (not cached fp32 gain)
             g_cal = decay_stats(cfg, p, train_windows(args.cal_windows, args.cal_len + 1))[1].ravel()
         k = int(round(0.4 * g_cal.size))
         fast_cal = np.argsort(g_cal)[:k]

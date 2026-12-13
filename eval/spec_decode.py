@@ -4,19 +4,16 @@
     python -m eval.spec_decode spec    # mamba3/speculative.py, target = bf16, quantized self-drafts: measured ms/token
     python -m eval.spec_decode context # acceptance vs prompt length, synced vs own-state draft
 
-heads: per config, stored MB, bytes read per decode token, compiled decode ms/token, and KL / ΔNLL /
-  top-1 vs bf16 on 2 x 2048 test windows (each model scored with its own lm_head).
-spec: greedy speculative decoding of 128 tokens after 8 prompts, per draft x sync x rollback x k:
-  acceptance (accepted / drafted), tokens per round, measured ms/token and speedup over the
-  target's compiled greedy decoding, and the fraction of prompts whose output equals greedy's (bf16
-  verify and step logits differ slightly, so a near-tie can flip the continuation).
+heads: per config, stored MB, bytes read per decode token, compiled decode ms/token, KL / ΔNLL / top-1 vs
+  bf16 on 2 x 2048 test windows (each model with its own lm_head).
+spec: greedy speculative decoding of 128 tokens after 8 prompts, per draft x sync x rollback x k: acceptance
+  (accepted / drafted), tokens per round, ms/token, speedup over target's compiled greedy, and share of
+  prompts whose output equals greedy's (bf16 verify and step logits differ slightly: near-ties can flip).
 context: acceptance (k = 4, rebuild) at 16 fixed text points after 128 / 1024 / 4096 / 8192 tokens of
-  history, synced draft vs draft on its own state.
-  --models takes any converted checkpoint under weights/ (e.g. siso-1.5b); --prec native_bf16_kernels
-  runs the draft and target steps and the verify pass on the fused Metal kernels (mamba3/kernels.py;
-  Apple silicon only; the rebuild / states rollbacks get their per-token scan inputs from the kernel
-  path's prep);
-  --drafts rtn skips the GPTQ drafts (fp32 copy + float64 Hessians: ~15 GB extra at 1.5B).
+  history, synced draft vs draft on own state.
+--models: any converted checkpoint under weights/ (e.g. siso-1.5b). --prec native_bf16_kernels: draft and
+  target steps and verify on fused Metal kernels (Apple silicon only). --drafts rtn: skip GPTQ drafts (fp32
+  copy + float64 Hessians: ~15 GB extra at 1.5B).
 """
 
 from __future__ import annotations
@@ -89,12 +86,12 @@ K = (2, 4, 8)
 N_NEW = 128
 
 
-DRAFTS = "all"   # "rtn": skip the GPTQ drafts (their fp32 copy + float64 Hessians do not fit in 24 GB at 1.5B)
+DRAFTS = "all"   # "rtn": skip GPTQ drafts (fp32 copy + float64 Hessians don't fit in 24 GB at 1.5B)
 
 
 def spec_drafts(cfg, p, model: str) -> list[tuple[str, dict]]:
-    """The target's own weights quantized, run with real kernels: RTN W8, RTN W4 with a W8 lm_head,
-    and (DRAFTS == "all") the deploy pipeline's W4 / W3 (GPTQ + residual Hadamard, W8 vocab)."""
+    """Target's own weights quantized, real kernels: RTN W8, RTN W4 with W8 lm_head, and (DRAFTS == "all")
+    deploy pipeline's W4 / W3 (GPTQ + residual Hadamard, W8 vocab)."""
     rtn = [("W8 all (tied)", quantize_params(p, bits=8)),
            ("W4 blocks, emb W4 + lm_head W8 (untied)", quantize_params(p, embedding_bits=4, lm_head_bits=8))]
     if DRAFTS == "rtn":
@@ -154,16 +151,16 @@ CONTEXTS, K_CONTEXT, N_CONTEXT, N_ANCHORS = (128, 1024, 4096, 8192), 4, 64, 16
 
 
 def context_prompts(L: int) -> np.ndarray:
-    """(N_ANCHORS, L): BOS + the L - 1 tokens before each of N_ANCHORS fixed points of WikiText-103
-    test, so every length is followed by the same text and differs only in how much history it has."""
+    """(N_ANCHORS, L): BOS + L - 1 tokens before each of N_ANCHORS fixed points of WikiText-103 test, so
+    every length is followed by same text and differs only in history."""
     ids = wikitext_ids()
     ends = np.linspace(max(CONTEXTS), len(ids) - N_CONTEXT, N_ANCHORS).astype(int)
     return np.array([[BOS, *ids[e - L + 1:e]] for e in ends], np.int32)
 
 
 def main_context(args):
-    """Acceptance after prompts of growing length. A draft on its own state carries its quantization
-    error through the whole prompt; a synced draft starts every round from the target's state."""
+    """Acceptance vs prompt length. Own-state draft carries its quantization error through whole prompt;
+    synced draft starts every round from target's state."""
     rows = []
     for model in args.models:
         cfg, p = M.load_model(f"weights/{model}-mlx", prec=PREC)

@@ -1,5 +1,5 @@
-"""Quantization studies, SISO and MIMO 187M, WikiText-103. Quality runs are fp32 + wrapped angles
-(QUANT_PREC) with fake quant, scored as ΔNLL and KL(fp || quantized) vs the unquantized model.
+"""Quantization studies, SISO and MIMO 187M, WikiText-103. Quality runs: fp32 + wrapped angles (QUANT_PREC),
+fake quant, scored as ΔNLL and KL(fp || quantized) vs unquantized model.
 
     python -m eval.quant_study <study>
 
@@ -21,8 +21,8 @@ Deployable, weight-only (real mx.quantized_matmul):
   deploy_table    W4 / W3, RTN / GPTQ / + residual Hadamard / + x Hadamard, vocab bf16 / W8 / W4; A8 / A4 secondary
   deploy_pipeline real kernels: parity vs fake quant, MB, compiled decode (median of 3), prefill, ppl (needs deploy_table)
   deploy_zeroshot lm-eval zero-shot of the deploy_pipeline models
-  deploy_save     [--models siso-1.5b mimo-1.5b --bits 4 --lean --out results/1.5b] build the deploy_pipeline
-                  models, save them to weights/<model>-W<bits>-deploy, then MB / decode / prefill / ppl
+  deploy_save     [--models siso-1.5b mimo-1.5b --bits 4 --lean --out results/1.5b] build deploy_pipeline
+                  models, save to weights/<model>-W<bits>-deploy, then MB / decode / prefill / ppl
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ from mamba3.quant import (MODULES, QUANT_PREC, SLICES, act_in, act_slices, angle
                           slice_rows, ssm_fq, ssm_fq_ef, ssm_fq_sr, uniform_fq, weight_exactness, wkey, with_stats,
                           x_rotate)
 
-CALIB_WIN, N_CALIB = 2080, 2          # calibration windows of the activation studies (tokens 0..4157)
+CALIB_WIN, N_CALIB = 2080, 2          # activation-study calibration windows (tokens 0..4157)
 EF_WIN, N_EF = 2080, 4
 BUCKET = 256
 SPANS = ((0, 512), (512, 2048), (2048, 4096))
@@ -142,7 +142,7 @@ def main_loo(args):
 
 
 def output_bias(cfg, p, pq, rec, s: str) -> dict:
-    """Weight-quant output error e = u (W_q - W)ᵀ on the fp run's in_proj inputs u, per channel:
+    """Weight-quant output error e = u (W_q - W)ᵀ on fp run's in_proj inputs u, per channel:
     mean over (layer, channel) of |mean e| / rms e (1 = pure bias) and |mean e| / std(W u)."""
     rows = slice_rows(cfg, s)
     ratio, rel = [], []
@@ -175,7 +175,7 @@ def main_weights(args):
     for model in MODELS:
         cfg, p = M.load_model(f"weights/{model}-mlx")
         amax = calib_absmax(cfg, p, windows(CALIB_WIN, N_CALIB), ("angles", "dd_dt"))
-        ev = windows(win, n, skip=2 if not args.long else 1)        # after the calibration tokens
+        ev = windows(win, n, skip=2 if not args.long else 1)        # after calibration tokens
         rec = {}
         fh0 = forward_hidden(cfg, p, ev, record=rec)
         for cfg_name, ef in (("W4A8", False), ("W4A8 + angles EF", True)):
@@ -386,7 +386,7 @@ def allocate(cfg, kl: dict, budget: float) -> dict:
 
 
 def allocate_exact(cfg, kl: dict, budget: float) -> dict:
-    """The same objective (Σ_s KL_s(b_s) within the budget), all 4^8 allocations enumerated."""
+    """Same objective (Σ_s KL_s(b_s) within budget), all 4^8 allocations enumerated."""
     rows = np.array(list(_slice_rows_n(cfg).values()), float)
     best, best_kl = None, np.inf
     for combo in itertools.product(SENS_BITS, repeat=len(SLICES)):
@@ -605,8 +605,8 @@ def _cmp(a, b, prefix) -> dict:
 
 
 def parity(cfg, real, fake, ids) -> dict:
-    """Real kernels (native_bf16) vs the fake-quant fp32 model, next to the same weights as dense
-    bf16 vs fp32 (the bf16-arithmetic floor), plus exactness of the packed weights."""
+    """Real kernels (native_bf16) vs fake-quant fp32 model, beside same weights as dense bf16 vs fp32
+    (bf16-arithmetic floor), plus exactness of packed weights."""
     _, f32, _ = M.forward_chunked(cfg, fake, mx.array(ids), prec=M.FP32)
     _, a, _ = M.forward_chunked(cfg, real, mx.array(ids), prec=M.NATIVE_BF16)
     out = _cmp(a, f32, "real_vs_fake_fp32")
@@ -651,10 +651,10 @@ def deploy_dir(model: str, bits: int) -> Path:
 
 
 def main_deploy_save(args):
-    """The deploy_pipeline models for any checkpoint (e.g. --models siso-1.5b mimo-1.5b), saved to
-    weights/<model>-W<bits>-deploy (--lean: build(fake=False), no fake-quant copy and fp32 Hessians, which
-    fits 1.5B in 24 GB); x Hadamard as deploy_table chose for the same variant at 187M. Then bf16 and
-    each saved model: MB, compiled decode, prefill and perplexity as deploy_pipeline -> deploy_save.{json,csv}."""
+    """deploy_pipeline models for any checkpoint, saved to weights/<model>-W<bits>-deploy (--lean:
+    build(fake=False), no fake-quant copy, fp32 Hessians: fits 1.5B in 24 GB); x Hadamard as deploy_table
+    chose for same variant at 187M. Then bf16 and each saved model: MB, compiled decode, prefill, ppl as
+    deploy_pipeline -> deploy_save.{json,csv}."""
     from mamba3.quant import load_deploy, save_deploy
     cal, rows = train_windows(), []
     for model in args.models:

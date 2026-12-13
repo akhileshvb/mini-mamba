@@ -1,20 +1,19 @@
-"""Fast 1.5B decoding: quantized targets, the certified lm_head argmax, and speculative decoding.
+"""Fast 1.5B decoding: quantized targets, certified lm_head argmax, speculative decoding.
 
     python -m eval.spec_fast --out results/1.5b/fast
 
 Batch 1, greedy, 128 new tokens per prompt, fused kernels. Prompt sets:
-  heldout   eval/prompts.py (26 mixed-domain prompts in 7 categories; never used for tuning)
+  heldout   eval/prompts.py (26 mixed-domain prompts, 7 categories)
   wikitext  16 WikiText-103 test windows (as eval/spec_hybrid.py)
-Every speedup is against the bf16 greedy baseline re-measured in the same run (mamba3/generate.py
-greedy_stream: compiled fused-kernel step, pipelined, fp32 near-tie settling).
+Speedups vs bf16 greedy baseline re-measured in same run (mamba3/generate.py greedy_stream: compiled
+fused-kernel step, pipelined, fp32 near-tie settling).
 Rows:
   greedy {bf16, W4}          plain decoding (W4: + certified head)
   hybrid {bf16, W8, W4}      HybridSpecDecoder: 187M W8 draft (k = 3) + n-gram lookup + multistep verify
-  ... + cert                 the verify skips the lm_head; mamba3/certified.py gives the exact argmax
-                             of the bf16 lm_head (so a quantized target keeps an exact bf16 vocabulary)
-Targets: W8 = RTN g64 (quant.quantize_params), W4 = GPTQ + online residual Hadamard
-(scripts/build_w4.py, calibrated on the model's own samples). `identical` = share of prompts whose
-output equals the bf16 greedy output; `prefix` = mean tokens before the first difference.
+  ... + cert                 verify skips lm_head; mamba3/certified.py gives exact argmax of bf16 lm_head
+Targets: W8 = RTN g64 (quant.quantize_params), W4 = GPTQ + online residual Hadamard (scripts/build_w4.py,
+calibrated on model's own samples). `identical` = share of prompts whose output equals bf16 greedy output;
+`prefix` = mean tokens before first difference.
 """
 
 from __future__ import annotations

@@ -81,13 +81,12 @@ def weight_sets(model: str) -> tuple:
 
 
 def rotated_state(cfg, p) -> bool:
-    """True if this model keeps its recurrent state in an x-rotated basis (then a draft without the
-    same rotation could not take its state as is)."""
+    """True if model keeps recurrent state in x-rotated basis (draft without same rotation can't take it)."""
     return any(M.x_rotation(p, f"backbone.layers.{i}.mixer")[1] for i in range(cfg.n_layer))
 
 
 def own_bytes(*ps) -> int:
-    """Stored bytes of several weight dicts, each array counted once."""
+    """Stored bytes of weight dicts, each array counted once."""
     seen, total = set(), 0
     for p in ps:
         for v in p.values():
@@ -100,7 +99,7 @@ def own_bytes(*ps) -> int:
 
 
 def time_prefill(dec: SpecDecoder, prompt, reps: int = 3) -> tuple[float, float]:
-    """(median ms, peak extra MB) of the target's prefill."""
+    """(median ms, peak extra MB) of target's prefill."""
     ts, extra = [], 0.0
     for _ in range(reps):
         mx.clear_cache()
@@ -155,7 +154,7 @@ def pr_row(model: str, prompt) -> dict | None:
     base = mx.get_active_memory()
     mx.reset_peak_memory()
     t0 = time.perf_counter()
-    for _ in range(N_NEW):                               # pipelined, as the other rows
+    for _ in range(N_NEW):                               # pipelined, as other rows
         new = nxt(tok)
         tok.tolist()
         tok = new
@@ -294,7 +293,7 @@ def plot(rows, path: Path) -> None:
         style(a2)
         w = np.array([r["weights_mb"] for r in rs]) / 1e3
         s = np.array([r["state_mb"] for r in rs]) / 1e3
-        e = np.clip(np.array([max(r["prefill_extra_mb"], r["decode_extra_mb"]) for r in rs]) / 1e3 - s, 0, None)  # the extra includes the state
+        e = np.clip(np.array([max(r["prefill_extra_mb"], r["decode_extra_mb"]) for r in rs]) / 1e3 - s, 0, None)  # extra includes state
         a2.barh(y, w, color=BLUE[700], label="weights")
         a2.barh(y, s, left=w, color=BLUE[300], label="recurrent state")
         a2.barh(y, e, left=w + s, color=MUTED, label="peak working memory")

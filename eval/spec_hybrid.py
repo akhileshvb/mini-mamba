@@ -1,20 +1,17 @@
-"""Hybrid speculative decoding for the 1.5B models (mamba3/speculative.py HybridSpecDecoder).
+"""Hybrid speculative decoding for 1.5B models (mamba3/speculative.py HybridSpecDecoder).
 
     python -m eval.spec_hybrid --models siso-1.5b mimo-1.5b --out results/1.5b/hybrid
 
-Batch 1, greedy, 16 WikiText-103 test prompts x 128 tokens, native bf16 on the fused kernels. Rows,
-each adding one thing to the one before:
-  greedy                the target's compiled fused-kernel step, pipelined (the baseline)
-  187m draft            draft = the 187M model of the same family (W8), own state, k = 3,
-                        verify on the chunked prefill path (mamba3/model.py forward_chunked)
+Batch 1, greedy, 16 WikiText-103 test prompts x 128 tokens, native bf16 on fused kernels. Rows, each adding
+one thing to the previous:
+  greedy                target's compiled fused-kernel step, pipelined (baseline)
+  187m draft            same-family 187M model at W8, own state, k = 3; verify on chunked prefill path
   + multistep verify    verify = T decode steps in one fused kernel (mamba3/multistep.py)
-  + n-gram lookup       prompt-lookup drafts first (free), the 187M model otherwise (the default)
-  + W8 target           the target itself at W8 (near-lossless: KL / ΔNLL / top-1 vs bf16 reported)
-Both the baseline and the speculative decoders settle bf16 logit near-ties in fp32
-(multistep.refined_argmax), so `identical` (outputs equal to the baseline's) and `prefix` (mean
-tokens before the first difference) measure what a reader of the two outputs would see.
-mlx-lm's Mamba-3 port (results/1.5b/kernels_baseline.csv, pipelined decode, same machine) is the
-external reference for the speedup column `x_mlx_lm`.
+  + n-gram lookup       prompt-lookup drafts first, 187M model otherwise (default)
+  + W8 target           target itself at W8 (KL / ΔNLL / top-1 vs bf16 reported)
+Baseline and speculative decoders both settle bf16 logit near-ties in fp32 (multistep.refined_argmax).
+`identical` = outputs equal to baseline's; `prefix` = mean tokens before first difference. `x_mlx_lm` =
+speedup over mlx-lm's Mamba-3 port (results/1.5b/kernels_baseline.csv, pipelined decode, same machine).
 """
 
 from __future__ import annotations
@@ -54,7 +51,7 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("results/1.5b/hybrid"))
     args = ap.parse_args()
     mx.set_cache_limit(2 * 2**30)
-    SD.PREC = M.NATIVE_BF16                    # quality() below scores the W8 target on the op-by-op bf16 path
+    SD.PREC = M.NATIVE_BF16                    # quality() scores W8 target on op-by-op bf16 path
     warm, *prompts = windows(129, N_PROMPTS + 1, skip=60)
     rows = []
     for model in args.models:

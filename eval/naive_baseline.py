@@ -37,12 +37,12 @@ from mamba3.generate import greedy_stream
 FAST, NAIVE = M.NATIVE_BF16_K, M.FP32
 N_NEW = 128
 PREFILL_L = (512, 2048, 8192)
-PIECE = 2048                       # the fp32 op-by-op prefill reads long inputs in pieces (memory)
+PIECE = 2048                       # fp32 op-by-op prefill reads long inputs in pieces (memory)
 SPEC_DIRS = {"siso-1.5b": "results/1.5b/fast", "mimo-1.5b": "results/1.5b/fast_mimo"}
 
 
 def naive_decode(cfg, p, prompt: np.ndarray, n_new: int) -> float:
-    """Decode seconds after the prompt, fp32 op by op, one token per forward pass, synchronous."""
+    """Decode seconds after prompt, fp32 op by op, one token per forward pass, synchronous."""
     _, lg, cache = M.forward_chunked(cfg, p, mx.array(prompt)[None], prec=NAIVE, logits="last")
     tok = mx.argmax(lg[:, -1], axis=-1)
     mx.eval(tok, [st.arrays() for st in cache])
@@ -115,7 +115,7 @@ def _rows_with(obj, key):
 
 
 def combine(meas: list[dict]) -> list[dict]:
-    """Every existing speedup against both baselines."""
+    """Every existing speedup vs both baselines."""
     out = []
     ratio = {(r["model"], r["phase"], r["set"]): r["ratio"] for r in meas}
     for model in dict.fromkeys(r["model"] for r in meas):
@@ -140,7 +140,7 @@ def combine(meas: list[dict]) -> list[dict]:
             for r in _rows_with(json.load(open(ck)), "prefill_ms"):
                 k = ratio.get((model, "prefill", f"wiki{r.get('context')}"))
                 if k and r.get("decode_ms") and r["scenario"] not in seen and "ours" in r["method"]:
-                    seen.add(r["scenario"])            # one row per context: the first "ours" operating point
+                    seen.add(r["scenario"])            # one row per context: first "ours" operating point
                     s = r["prefill_ms"] / r["decode_ms"]
                     out.append({"model": model, "result": "checkpoint restore", "set": r["scenario"], "row": r["method"],
                                 "ms": r["decode_ms"], "speedup_vs_bf16": s, "speedup_vs_fp32": s * k})

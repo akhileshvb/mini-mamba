@@ -2,25 +2,24 @@
 
     python -m eval.state_checkpoint --models siso-1.5b siso-187m
 
-For each scenario a context is prefilled, its state is compressed and restored, and the model continues
-from the restored state, teacher-forced on the true continuation. Reported per method: bytes per
-sequence, ratio to the in-memory state, ΔNLL and KL against continuing from the exact state, and how
-often the argmax changes.
+Per scenario: prefill context, compress and restore state, continue from restored state teacher-forced on
+true continuation. Per method: bytes per sequence, ratio to in-memory state, ΔNLL and KL vs continuing from
+exact state, and how often argmax changes.
 
-Scenarios (none is used to set anything: the codec's only data-dependent input is the per-head decay
-statistic from WikiText-103 *train*, and theta is swept, not picked):
+Scenarios (only data-dependent codec input is per-head decay statistic from WikiText-103 *train*; theta
+swept, not picked):
   wiki512 / wiki2048 / wiki8192   WikiText-103 test, context of that many tokens, 256-token continuation
-  copy      a 384-token passage, then the passage again: the continuation is the rest of the repeat, so
-            it can only be predicted well from an exact memory of the passage
-  code      python source (this repository), 1024-token context
+  copy      384-token passage, then the passage again: continuation is rest of the repeat, only
+            predictable from exact memory of the passage
+  code      python source (this repo), 1024-token context
 
 Methods:
   dense intB            every value at B bits, one absmax scale per head
-  dense decay bits      B_h = b0 + 0.5 log2 g_h per head (the running-state rule of eval/state_decay.py)
-  transform, gamma=0    SVD + water-filling without the decay weight (control)
-  transform (ours)      SVD + decay-weighted water-filling, the real codec: bytes are len(blob)
+  dense decay bits      B_h = b0 + 0.5 log2 g_h per head (running-state rule of eval/state_decay.py)
+  transform, gamma=0    SVD + water-filling without decay weight (control)
+  transform (ours)      SVD + decay-weighted water-filling, real codec: bytes = len(blob)
 
-Also: rank of each head's state against its decay statistic, and restore time against re-prefilling.
+Also: rank of each head's state vs its decay statistic, and restore time vs re-prefilling.
 """
 
 from __future__ import annotations
@@ -50,7 +49,7 @@ def scenarios(which: list[str]) -> dict[str, tuple[np.ndarray, np.ndarray, np.nd
             w = windows(ctx + 1 + CONT, n, skip=skip)
             out[name] = (w[:, :ctx], w[:, ctx:-1], w[:, ctx + 1:])
     if "copy" in which:
-        w = windows(385, 8, skip=40)                     # BOS + a 384-token passage
+        w = windows(385, 8, skip=40)                     # BOS + 384-token passage
         a = w[:, 1:]
         ctx = np.concatenate([w, a[:, :128]], 1)         # ... then its first 128 tokens again
         out["copy"] = (ctx[:, :-1], np.concatenate([ctx[:, -1:], a[:, 128:-1]], 1), a[:, 128:])
@@ -72,8 +71,8 @@ def _qdense(x: np.ndarray, bits: int) -> np.ndarray:
 
 
 def dense_method(cache: M.Cache, bits: np.ndarray) -> tuple[M.Cache, float]:
-    """Fake-quantize the ssm state with bits (L, H) per head; the other fields stay exact (and are
-    counted at 16 bits). Returns (cache, bytes per sequence)."""
+    """Fake-quantize ssm state with bits (L, H) per head; other fields stay exact (counted at 16 bits).
+    Returns (cache, bytes per sequence)."""
     out, nb = [], 0.0
     for l, st in enumerate(cache):
         s = np.array(st.ssm.astype(mx.float32)).astype(np.float64)
@@ -88,7 +87,7 @@ def dense_method(cache: M.Cache, bits: np.ndarray) -> tuple[M.Cache, float]:
 
 
 def codec_method(cache: M.Cache, gain: np.ndarray, **kw) -> tuple[M.Cache, float, dict]:
-    """Encode and decode every sequence of the batch with the real codec."""
+    """Encode and decode every sequence of the batch with real codec."""
     B = cache[0].ssm.shape[0]
     seqs, nb, t_enc, t_dec, rank = [], 0, 0.0, 0.0, []
     for i in range(B):
@@ -170,7 +169,7 @@ def run_model(model: str, which: list[str]) -> tuple[list[dict], dict]:
         for ab in (6, 4):
             add(f"transform (ours), theta=0.003, aux {ab}b", *codec_method(cache, gain, theta=3e-3, aux_bits=ab))
 
-        if name == "wiki512":           # rank of a head's state against its decay statistic
+        if name == "wiki512":           # rank of head's state vs its decay statistic
             s = np.stack([np.linalg.svd(np.array(st.ssm.astype(mx.float32)).astype(np.float64), compute_uv=False) for st in cache])
             en = np.cumsum(s ** 2, -1) / np.sum(s ** 2, -1, keepdims=True)            # (L, B, H, P)
             r99, r999 = ((en < frac).sum(-1) + 1 for frac in (0.99, 0.999))

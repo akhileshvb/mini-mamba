@@ -1,5 +1,5 @@
-"""Angle-state studies (default SISO 187M; --model mimo-1.5b etc.). Hypothesis: only relative angle error over the span the state
-remembers matters; an absolute offset or a common drift is harmless.
+"""Angle-state studies (default SISO 187M; --model for others). Hypothesis: only relative angle error over
+state's memory span matters; absolute offset or common drift is harmless.
 
     python -m eval.angles drift       # torch reference: fp32 vs bf16-rounded in_proj, 2048 sampled steps
     python -m eval.angles offset      # constant angle offset mid-sequence (frame change vs mismatch)
@@ -7,9 +7,8 @@ remembers matters; an absolute offset or a common drift is harmless.
     python -m eval.angles timescale   # +5% rotation rate on one head vs its retention timescale
     python -m eval.angles all
 
-drift samples at T=1 from the fp32 run (greedy decoding of a 187M model loops, and every NLL goes
-to ~0). The other studies use the MLX model on WikiText-103: 2 calibration then 4 evaluation
-windows of 2080 tokens.
+drift samples at T=1 from the fp32 run (greedy decoding loops). Others: MLX model on WikiText-103,
+2 calibration then 4 eval windows of 2080 tokens.
 """
 
 from __future__ import annotations
@@ -65,7 +64,7 @@ def prefill_cache(cfg, p, ids, prec=M.FP32):
 
 
 def eval_nll(cfg, p, ids, quant=None, cache=None, prec=M.FP32):
-    """(B, L-1) NLL, one window at a time (windows are independent; a 1.5B fp32 batch of 4 x 2080 does not fit)."""
+    """(B, L-1) NLL, one window at a time (1.5B fp32 batch of 4 x 2080 doesn't fit)."""
     nlls, caches = [], []
     for b in range(ids.shape[0]):
         fh, _, c = M.forward_chunked(cfg, p, mx.array(ids[b:b + 1]), cache=None if cache is None else _row(cache, b),
@@ -82,8 +81,6 @@ def _fig(nrows, height, width=9):
         style(ax)
     return fig, axes[:, 0]
 
-
-# ---- drift ---------------------------------------------------------------------------
 
 def bf16_round(name, t):
     return t.to(torch.bfloat16).float()
@@ -133,7 +130,7 @@ def plot_drift(rows, n_layer: int, path: Path) -> None:
         y = np.array([r[f"angle_rms_L{i}"] for r in rows])
         ax1.plot(step, y, color=col, linewidth=2.0, zorder=3, label=f"layer {i}")
         ends[i] = y[-1]
-    placed = []                      # end labels at least ~11 pt apart on the log axis
+    placed = []                      # end labels >= ~11 pt apart on log axis
     for i in sorted(ends, key=lambda j: ends[j]):
         dy = 0.0
         for prev_y, prev_dy in placed:
@@ -172,11 +169,9 @@ def main_drift(args):
               f"mean KL {np.mean([r['kl_fp32_bf16'] for r in rows[a:b]]):.2e}")
 
 
-# ---- offset --------------------------------------------------------------------------
-
 def offset_cache(cfg, cache, c: float, consistent: bool):
-    """Add c rad to every angle state. consistent: also rotate the stored k and ssm by c (a pure
-    change of frame, which must leave every output unchanged); otherwise a relative error of c."""
+    """Add c rad to every angle state. consistent: also rotate stored k and ssm by c (pure frame change,
+    outputs must be unchanged); otherwise relative error of c."""
     out = []
     for st in cache:
         ang = st.angle + c
@@ -224,8 +219,6 @@ def main_offset(args):
                                                 "variants": rows})
 
 
-# ---- quant ---------------------------------------------------------------------------
-
 def main_quant(args):
     cfg, p = M.load_model(f"weights/{args.model}-mlx")
     calib, ev = text_windows()
@@ -266,8 +259,6 @@ def main_quant(args):
     write_json(args.out / "angle_quant.json", {"model": args.model, "precision": QUANT_PREC.name, "baseline_mean_nll": float(base.mean()),
                                                "absmax": {f"L{i}/{s}": v for (i, s), v in amax.items()}, "results": res})
 
-
-# ---- timescale -----------------------------------------------------------------------
 
 def head_stats(cfg, p, calib):
     """Per (layer, head): retention τ = 1 / mean(-A·dt) [tokens], mean |angle increment| ω [rad/token]."""

@@ -1,5 +1,4 @@
-"""Shared by the eval studies: WikiText-103 windows, per-position NLL / KL, the Evaluator, output
-and plot style."""
+"""Shared eval helpers: WikiText-103 windows, per-position NLL / KL, Evaluator, output and plot style."""
 
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ def wikitext_ids() -> np.ndarray:
 
 def windows(win: int, n: int, skip: int = 0, bos: int = BOS) -> np.ndarray:
     """(n, win) int32: BOS + (win - 1) test tokens each, non-overlapping, after `skip` windows of
-    the same length (so calibration and evaluation windows never overlap)."""
+    same length (so calibration and eval windows never overlap)."""
     ids, k = wikitext_ids(), win - 1
     if (skip + n) * k > len(ids):
         raise ValueError(f"WikiText-103 test has {len(ids)} tokens: not enough for {skip + n} x {win}")
@@ -70,7 +69,7 @@ def train_windows(n: int = 64, win: int = 2049, bos: int = BOS) -> np.ndarray:
 
 
 def eval_windows() -> np.ndarray:
-    """The 4 x 4096 test windows of the weight-quantization studies."""
+    """4 x 4096 test windows of weight-quantization studies."""
     return windows(4097, 4, skip=2)
 
 
@@ -92,8 +91,8 @@ def nll_per_position(p, fh, ids, chunk: int = 512) -> np.ndarray:
 
 
 def kl_dnll_per_position(p, fh_base, fh, ids, chunk: int = 512, p_pert=None) -> tuple[np.ndarray, np.ndarray]:
-    """(B, L-1) KL(base || perturbed) and ΔNLL = NLL(perturbed) - NLL(base). The perturbed model
-    is scored with p_pert's lm_head (default p's: only right if lm_head is unchanged)."""
+    """(B, L-1) KL(base || perturbed) and ΔNLL = NLL(perturbed) - NLL(base). Perturbed model scored
+    with p_pert's lm_head (default p's: only right if lm_head unchanged)."""
     ids = mx.array(ids)
     p_pert = p if p_pert is None else p_pert
     kls, ds = [], []

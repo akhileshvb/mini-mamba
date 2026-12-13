@@ -4,9 +4,9 @@
     python -m eval.quality zeroshot   # lambada_openai, hellaswag, piqa, arc_easy/challenge, winogrande
     python -m eval.quality compare    # zeroshot vs the paper's Table 3 (180M rows)
 
-Token-level perplexity (Llama-3.1 tokenizer), not comparable to word-level WikiText numbers.
-Zero-shot requests are tokenized as lm-eval's HF wrapper does and each is scored from scratch
-(a 1-token chunked call from a cached state hung the GPU, see M.forward_chunked).
+Token-level perplexity (Llama-3.1 tokenizer), not comparable to word-level WikiText numbers. Zero-shot
+requests tokenized as lm-eval's HF wrapper does, each scored from scratch (1-token chunked call from cached
+state hung the GPU, see M.forward_chunked).
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def main_ppl(args):
             cfg, p = M.load_model(f"weights/{model}-mlx", prec=prec)
             t0 = time.time()
             n2 = window_nll(cfg, p, prec, w2048, 2)     # small batches: MIMO's rank-expanded intermediates
-            n4 = window_nll(cfg, p, prec, w4096, 1)     # at batch 8 x 2048 swap on a 24 GB machine
+            n4 = window_nll(cfg, p, prec, w4096, 1)     # swap at batch 8 x 2048 on 24 GB
             key = f"{model}/{pname}"
             pos = n4.mean(0)                                     # (4095,) position t predicts token t+1
             edges = list(range(0, 4096, 256))
@@ -114,9 +114,8 @@ def make_lm(model: str, prec_name: str, params: tuple | None = None):
             return [self.bos] + ctx, whole[len(ctx):]
 
         def _score_batch(self, seqs: list[list[int]], n_conts: list[int]):
-            """seqs: full token sequences (BOS + context + continuation, >= 2 tokens), scored as one
-            right-padded batch from scratch (no cached state). Returns (sum logprob, is_greedy) of
-            the last n_conts[j] tokens of each. lm_head runs only at the continuation positions."""
+            """seqs: BOS + context + continuation (>= 2 tokens), scored as one right-padded batch from
+            scratch. Returns (sum logprob, is_greedy) of last n_conts[j] tokens of each; lm_head only at those."""
             L = max(len(s) for s in seqs)
             ids = np.zeros((len(seqs), L), np.int32)
             for j, s in enumerate(seqs):
@@ -187,15 +186,15 @@ def main_zeroshot(args):
             print(f"[{model}] {t}: " + ", ".join(f"{k} {v:.4f}" for k, v in res[t].items() if "stderr" not in k))
 
 
-# Mamba-3 (arXiv 2603.15569) Table 3, 180M rows, from the PDF text layer (p. 12). The paper used
-# lm-eval v0.4.3 (Appendix D); we use 0.4.13.
+# Mamba-3 (arXiv 2603.15569) Table 3, 180M rows, from PDF text layer (p. 12). Paper used lm-eval v0.4.3
+# (Appendix D); we use 0.4.13.
 PAPER_TABLE3_180M = {
     "siso-187m": {"lambada_ppl": 37.7, "lambada_acc": 32.5, "hellaswag_acc_norm": 40.8, "piqa_acc": 66.1,
                   "arc_easy_acc": 61.5, "arc_challenge_acc_norm": 27.9, "winogrande_acc": 52.0},
     "mimo-187m": {"lambada_ppl": 32.1, "lambada_acc": 34.0, "hellaswag_acc_norm": 41.0, "piqa_acc": 66.7,
                   "arc_easy_acc": 60.6, "arc_challenge_acc_norm": 27.7, "winogrande_acc": 52.9},
 }
-# (our metric name) -> (lm-eval task, metric key, scale to the paper's units)
+# our metric name -> (lm-eval task, metric key, scale to paper's units)
 METRICS = {
     "lambada_ppl": ("lambada_openai", "perplexity", 1.0),
     "lambada_acc": ("lambada_openai", "acc", 100.0),

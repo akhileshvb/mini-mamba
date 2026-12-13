@@ -39,8 +39,6 @@ PREFILL_LENS = (128, 1024, 4096)
 BATCHES = (1, 4, 16)
 
 
-# ---------------------------------------------------------------- mlx-lm PR #1021 baseline
-
 def load_pr(model: str):
     try:
         from mlx_lm.models import mamba3 as P
@@ -100,11 +98,9 @@ def pr_decode(pm, batch, pipelined, n=128, warmup=16):
     return statistics.median(ts) * 1e3
 
 
-# ---------------------------------------------------------------- baseline
-
 def state_bytes(cfg) -> dict:
     """Decode state per sequence, all layers, fp32. Ours: angle, ssm, k (R rotated B rows), v (x).
-    PR #1021: state, previous outer product sum_r x_r (x) k_r (a second H x P x N), angle."""
+    PR #1021: state, previous outer product sum_r x_r (x) k_r (second H x P x N), angle."""
     H, P, N, R, S, nl = cfg.nheads, cfg.headdim, cfg.d_state, cfg.mimo_rank, cfg.num_rope_angles, cfg.n_layer
     ours = nl * 4 * (H * S + H * P * N + R * H * N + H * P)
     pr = nl * 4 * (H * S + 2 * H * P * N)
@@ -113,7 +109,7 @@ def state_bytes(cfg) -> dict:
 
 def quality(model, cfg, p, ev) -> dict:
     """Kernels vs op-by-op, native bf16, chunked forward over WikiText windows. Yardstick: op-by-op bf16
-    vs op-by-op fp32 on the same windows (what bf16 itself costs)."""
+    vs fp32 on same windows (cost of bf16 itself)."""
     fh0, _, _ = M.forward_chunked(cfg, p, mx.array(ev), prec=REF, logits=False)
     fh1, _, _ = M.forward_chunked(cfg, p, mx.array(ev), prec=KER, logits=False)
     kl, d = kl_dnll_per_position(p, fh0, fh1, ev)
@@ -125,8 +121,8 @@ def quality(model, cfg, p, ev) -> dict:
 
 
 def main_baseline(args):
-    """Each implementation runs with only its own weights resident (peak memory is per implementation):
-    ours (op-by-op and kernels, which share one set of weights) first, then the PR's model alone."""
+    """One implementation's weights resident at a time (peak memory per implementation): ours (op-by-op
+    and kernels share weights) first, then PR's model alone."""
     rows, meta = [], {"system": system_info(), "load_avg_at_start": os.getloadavg(),
                       "implementations": __doc__.split("Decode is")[0].strip()}
     extra = {}
@@ -186,8 +182,6 @@ def _print(rows, model, phase, key):
         + (f" {r['peak_mem_gb']:.2f} GB" if phase == "prefill" else "") for r in sel), flush=True)
 
 
-# ---------------------------------------------------------------- breakdown
-
 def _tm(fn, reps=7, warm=2):
     for _ in range(warm):
         fn()
@@ -200,7 +194,7 @@ def _tm(fn, reps=7, warm=2):
 
 
 def _no_core_mixer(cfg, p, prefix, u, st, prec=M.FP32, quant=None, phase="step", record=None):
-    """in_proj -> (x slice) -> out_proj: the mixer with its SSM core removed (timing only)."""
+    """in_proj -> (x slice) -> out_proj: mixer without SSM core (timing only)."""
     zxbc = M._lin(u, p[f"{prefix}.in_proj.weight"], prec)
     return M._lin(zxbc[..., cfg.d_inner:2 * cfg.d_inner], p[f"{prefix}.out_proj.weight"], prec), st
 
@@ -225,7 +219,7 @@ def decode_breakdown(cfg, p) -> list[dict]:
 
 
 def prefill_breakdown(cfg, p, L) -> dict:
-    """Per layer (layer 0, random input): the whole mixer three ways, and the kernel path's parts."""
+    """Per layer (layer 0, random input): whole mixer three ways, plus kernel path's parts."""
     B, H, P, N, R, S = 1, cfg.nheads, cfg.headdim, cfg.d_state, cfg.mimo_rank, cfg.num_rope_angles
     rk = lambda *s: mx.random.normal(s, key=mx.random.key(len(s)))  # noqa: E731
     pre = "backbone.layers.0.mixer"
@@ -309,13 +303,11 @@ def plot_breakdown(dec, pre, path: Path):
     save(fig, path, dpi=150)
 
 
-# ---------------------------------------------------------------- deploy models
-
 def main_deploy(args):
-    """The W4 / W3 GPTQ deploy models of eval.quant_study deploy_pipeline (real mx.quantized_matmul,
-    online residual Hadamard, x Hadamard where deploy_table chose it, W8 tied vocab), rebuilt the same
-    way, vs bf16; each with the op-by-op mixer and with the kernels. Quality: kernels vs op-by-op on
-    the same weights (KL, ΔNLL over 2 x 2048 WikiText test windows)."""
+    """W4 / W3 GPTQ deploy models of eval.quant_study deploy_pipeline (real mx.quantized_matmul, online
+    residual Hadamard, x Hadamard where deploy_table chose it, W8 tied vocab), rebuilt same way, vs bf16;
+    each with op-by-op mixer and with kernels. Quality: kernels vs op-by-op on same weights (KL, ΔNLL over
+    2 x 2048 WikiText test windows)."""
     from eval.quant_study import pipeline_models
     rows = []
     ev = windows(2049, 2, skip=4)
