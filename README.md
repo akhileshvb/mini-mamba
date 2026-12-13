@@ -6,7 +6,7 @@ the official CUDA kernels, and then speed up and shrink decoding on Apple silico
 kernels, low-bit weights, speculative decoding and compressed recurrent states.
 
 A TinyML course project at MIT (Fall 2026) by Tanmay Patel, Akhilesh Balasingam, Aayush Kumar, Minyoung
-Hwang and Dishay Mehta. The poster is in [`docs/poster/`](docs/poster/).
+Hwang and Dishay Mehta.
 
 ## Results
 
