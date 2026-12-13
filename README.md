@@ -13,13 +13,13 @@ Hwang and Dishay Mehta.
 All numbers are batch 1 on an M4 Pro (24 GB), from the files in [`results/`](results/). "bf16" is our own
 port with its fused kernels, the strong baseline; "fp32" is the checkpoint run with no project code.
 
-| | siso-1.5b | mimo-1.5b |
-|---|---|---|
-| greedy decoding, bf16 kernels | 13.7 ms/token | 13.9 ms/token |
-| W4 target + certified head + speculative decoding | 3.9 ms/token: 3.5x vs bf16, 8.0x vs fp32 | 5.0 ms/token: 2.8x vs bf16, 6.3x vs fp32 |
-| weights, bf16 → W4 GPTQ + Hadamard (WikiText-103 perplexity) | 2990 → 991 MB (11.81 → 12.00) | 3000 → 1000 MB (11.47 → 11.66) |
-| state checkpoint of an 8k-token context | 51.7 MB → 2.9 MB, ΔNLL 0.002; restored 47x faster than prefill | 54.0 MB → 4.0 MB, ΔNLL < 0.001; 51x |
-| append 16 cached documents instead of reading them | 70x faster | 87x faster |
+|                                                               | siso-1.5b                                                        | mimo-1.5b                                |
+| ------------------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------- |
+| greedy decoding, bf16 kernels                                 | 13.7 ms/token                                                    | 13.9 ms/token                            |
+| W4 target + certified head + speculative decoding             | 3.9 ms/token: 3.5x vs bf16, 8.0x vs fp32                         | 5.0 ms/token: 2.8x vs bf16, 6.3x vs fp32 |
+| weights, bf16 → W4 GPTQ + Hadamard (WikiText-103 perplexity) | 2990 → 991 MB (11.81 → 12.00)                                  | 3000 → 1000 MB (11.47 → 11.66)         |
+| state checkpoint of an 8k-token context                       | 51.7 MB → 2.9 MB, ΔNLL 0.002; restored 47x faster than prefill | 54.0 MB → 4.0 MB, ΔNLL < 0.001; 51x    |
+| append 16 cached documents instead of reading them            | 70x faster                                                       | 87x faster                               |
 
 Speculative decoding here is exact: the output is the target model's greedy output (bit-exact in fp32;
 in bf16 it can differ only at near-tied logits). Details: [Fast 1.5B decoding](#fast-15b-decoding),
@@ -49,22 +49,22 @@ timings do not apply there).
 Each experiment is one `python -m <module>` command that writes its files into `results/`; the script logs
 each group to `logs/<group>.log` and lists failed commands at the end. Groups:
 
-| group | what it measures | writes (in `results/`) |
-|---|---|---|
-| `quality` | WikiText-103 perplexity, zero-shot accuracy vs the Mamba-3 paper | `quality_*` |
-| `angles` | drift and quantization of the rotary angle state | `angle_*`, `1.5b/angle_*` |
-| `quant_state` | quantizing the recurrent state: error feedback, rounding schemes | `quant_ef/loo/state*`, `1.5b/quant_state*` |
-| `quant_weights` | weight quantization: granularity, modules, RTN vs GPTQ, Hadamard | `quant_weights_*`, `wquant_*` |
-| `deploy` | W4/W3 deploy models on real low-bit kernels; quality and zero-shot | `deploy_*`, `1.5b/deploy_save*` |
-| `rank` | MIMO rank pruning | `rank_*` |
-| `kernels` | fused Metal kernels vs op-by-op vs the mlx-lm port; where decode time goes | `kernels_*`, `1.5b/kernels_*` |
-| `stack` | every method alone and combined: speed, memory, perplexity | `stack*`, `1.5b/stack*` |
-| `spec` | speculative decoding settings; hybrid 187M-draft + n-gram decoder | `draft_heads*`, `1.5b/spec_decode*`, `1.5b/hybrid/` |
-| `state_decay` | decay-aware state precision: per-head sensitivity, allocation, kernel, throughput | `state_decay_*`, `siso_sens/` |
-| `checkpoint` | compressed state checkpoints | `state_checkpoint/` |
-| `compose` | appending cached documents without a forward pass | `compose/` |
-| `fast` | W4 1.5B targets (calibrated on the model's own samples), certified head, fastest decoder | `1.5b/fast/`, `1.5b/fast_mimo/` |
-| `naive_baseline` | the fp32 out-of-the-box baseline, and every speedup against both baselines | `1.5b/naive_baseline/` |
+| group              | what it measures                                                                         | writes (in `results/`)                                  |
+| ------------------ | ---------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `quality`        | WikiText-103 perplexity, zero-shot accuracy vs the Mamba-3 paper                         | `quality_*`                                             |
+| `angles`         | drift and quantization of the rotary angle state                                         | `angle_*`, `1.5b/angle_*`                             |
+| `quant_state`    | quantizing the recurrent state: error feedback, rounding schemes                         | `quant_ef/loo/state*`, `1.5b/quant_state*`            |
+| `quant_weights`  | weight quantization: granularity, modules, RTN vs GPTQ, Hadamard                         | `quant_weights_*`, `wquant_*`                         |
+| `deploy`         | W4/W3 deploy models on real low-bit kernels; quality and zero-shot                       | `deploy_*`, `1.5b/deploy_save*`                       |
+| `rank`           | MIMO rank pruning                                                                        | `rank_*`                                                |
+| `kernels`        | fused Metal kernels vs op-by-op vs the mlx-lm port; where decode time goes               | `kernels_*`, `1.5b/kernels_*`                         |
+| `stack`          | every method alone and combined: speed, memory, perplexity                               | `stack*`, `1.5b/stack*`                               |
+| `spec`           | speculative decoding settings; hybrid 187M-draft + n-gram decoder                        | `draft_heads*`, `1.5b/spec_decode*`, `1.5b/hybrid/` |
+| `state_decay`    | decay-aware state precision: per-head sensitivity, allocation, kernel, throughput        | `state_decay_*`, `siso_sens/`                         |
+| `checkpoint`     | compressed state checkpoints                                                             | `state_checkpoint/`                                     |
+| `compose`        | appending cached documents without a forward pass                                        | `compose/`                                              |
+| `fast`           | W4 1.5B targets (calibrated on the model's own samples), certified head, fastest decoder | `1.5b/fast/`, `1.5b/fast_mimo/`                       |
+| `naive_baseline` | the fp32 out-of-the-box baseline, and every speedup against both baselines               | `1.5b/naive_baseline/`                                  |
 
 `./reproduce.sh figures` then rebuilds `results/poster/` (`scripts/poster_figures.py`,
 `scripts/poster_deck_figures.py`), the filled poster `docs/poster/poster.pptx` (`scripts/poster_fill.py`) and
@@ -76,34 +76,34 @@ machine load: close other apps before running speed experiments.
 
 ## Repository layout
 
-| path | contents |
-|---|---|
-| [`mamba3/`](mamba3/) | the model and everything built on it (below) |
-| [`eval/`](eval/) | one module per experiment; each writes into `results/` |
-| [`scripts/`](scripts/) | W4 weight build, calibration data, poster figures, golden-file tools |
-| [`paper_figures/`](paper_figures/) | paper figures from `results/` |
-| [`demo/`](demo/) | live side-by-side demo |
-| [`tests/`](tests/) | tests against the CUDA golden outputs, PyTorch reference and op-by-op path |
-| [`results/`](results/) | every measured number (json/csv) and plot |
-| [`docs/poster/`](docs/poster/) | the poster and its template |
+| path                                                | contents                                                                                  |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [`mamba3/`](mamba3/)                               | the model and everything built on it (below)                                              |
+| [`eval/`](eval/)                                   | one module per experiment; each writes into `results/`                                  |
+| [`scripts/`](scripts/)                             | W4 weight build, calibration data, poster figures, golden-file tools                      |
+| [`paper_figures/`](paper_figures/)                 | paper figures from `results/`                                                           |
+| [`demo/`](demo/)                                   | live side-by-side demo                                                                    |
+| [`tests/`](tests/)                                 | tests against the CUDA golden outputs, PyTorch reference and op-by-op path                |
+| [`results/`](results/)                             | every measured number (json/csv) and plot                                                 |
+| [`docs/poster/`](docs/poster/)                     | the poster and its template                                                               |
 | [`third_party/mamba_ref/`](third_party/mamba_ref/) | verbatim upstream `mamba_ssm` files, read-only, cited by `file:line` in code comments |
 
 `mamba3/`:
 
-| file | |
-|---|---|
-| `model.py` | MLX model: chunked prefill, decode step, `Precision` policies |
-| `reference_torch.py` | PyTorch fp32/fp64 reference |
-| `convert.py` | `mamba_ssm` checkpoint → MLX safetensors |
-| `kernels.py` | fused Metal kernels: decode step, q/k rotation, chunked scan on 8x8 MMA (on with the `*_K` precisions) |
-| `generate.py` | greedy generation with a pipelined decode loop |
-| `quant.py` | quantizers, GPTQ, Hadamard rotations, export to MLX low-bit kernels |
-| `speculative.py` | self-speculative decoding with state rollback; `HybridSpecDecoder` (187M draft + n-gram lookup) |
-| `multistep.py` | T decode steps in one kernel: the speculative verify pass |
-| `certified.py` | exact greedy argmax from a quantized lm_head |
-| `qstate.py` | decode kernel with a per-head quantized recurrent state |
-| `statecodec.py` | compressed checkpoints of the recurrent state |
-| `compose.py` | append a cached document to a context without a forward pass |
+| file                   |                                                                                                          |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- |
+| `model.py`           | MLX model: chunked prefill, decode step, `Precision` policies                                          |
+| `reference_torch.py` | PyTorch fp32/fp64 reference                                                                              |
+| `convert.py`         | `mamba_ssm` checkpoint → MLX safetensors                                                              |
+| `kernels.py`         | fused Metal kernels: decode step, q/k rotation, chunked scan on 8x8 MMA (on with the `*_K` precisions) |
+| `generate.py`        | greedy generation with a pipelined decode loop                                                           |
+| `quant.py`           | quantizers, GPTQ, Hadamard rotations, export to MLX low-bit kernels                                      |
+| `speculative.py`     | self-speculative decoding with state rollback; `HybridSpecDecoder` (187M draft + n-gram lookup)        |
+| `multistep.py`       | T decode steps in one kernel: the speculative verify pass                                                |
+| `certified.py`       | exact greedy argmax from a quantized lm_head                                                             |
+| `qstate.py`          | decode kernel with a per-head quantized recurrent state                                                  |
+| `statecodec.py`      | compressed checkpoints of the recurrent state                                                            |
+| `compose.py`         | append a cached document to a context without a forward pass                                             |
 
 ## Live demo
 
@@ -116,20 +116,20 @@ checkpoint as it comes (fp32, MLX one operation at a time, one token per forward
 decoder (fused kernels, W4 target, certified head, 187M draft + n-gram lookup, one fused verify pass). A
 second tab reads a long document once into a ~2 MB state checkpoint and answers questions from it. Needs
 the `fast` group's W4 weights (`weights/siso-1.5b-w4`) and about 10 GB of free memory; see
-[`demo/README.md`](demo/README.md) for a walkthrough.
+[`demo/README.md`](demo/README.md) for a walkthrough. Here is a video recording of the demo: [https://youtu.be/ynU3OGae12g](https://youtu.be/ynU3OGae12g)
 
 ## Fast 1.5B decoding
 
 Batch-1 greedy decoding of siso-1.5b on an M4 Pro (`results/1.5b/hybrid/spec_hybrid.csv`, 16 WikiText-103
 prompts x 128 tokens; mlx-lm = the mlx-lm Mamba-3 port, pipelined, from `results/1.5b/kernels_baseline.csv`):
 
-| decoder | ms/token | tok/s | vs mlx-lm | vs fused greedy | vs fp32 out of the box |
-|---|---|---|---|---|---|
-| mlx-lm PR #1021 | 16.58 | 60 | 1.00x | | 1.86x |
-| fused-kernel greedy | 13.73 | 73 | 1.21x | 1.00x | 2.26x |
-| + 187M W8 draft (k = 3, own state) | 6.91 | 145 | 2.40x | 1.99x | 4.50x |
-| + n-gram prompt lookup | 4.75 | 211 | 3.49x | 2.89x | 6.53x |
-| + W8 target (KL 0.005 vs bf16) | 4.27 | 234 | 3.88x | 3.21x | 7.25x |
+| decoder                            | ms/token | tok/s | vs mlx-lm | vs fused greedy | vs fp32 out of the box |
+| ---------------------------------- | -------- | ----- | --------- | --------------- | ---------------------- |
+| mlx-lm PR #1021                    | 16.58    | 60    | 1.00x     |                 | 1.86x                  |
+| fused-kernel greedy                | 13.73    | 73    | 1.21x     | 1.00x           | 2.26x                  |
+| + 187M W8 draft (k = 3, own state) | 6.91     | 145   | 2.40x     | 1.99x           | 4.50x                  |
+| + n-gram prompt lookup             | 4.75     | 211   | 3.49x     | 2.89x           | 6.53x                  |
+| + W8 target (KL 0.005 vs bf16)     | 4.27     | 234   | 3.88x     | 3.21x           | 7.25x                  |
 
 mimo-1.5b: 2.05x (bf16) and 2.53x (W8 target) over its fused greedy (4.67x and 5.77x over fp32 out of
 the box); its greedy text repeats less, so n-gram lookup finds fewer drafts. The n-gram gain depends on the text: it copies spans that already
@@ -166,20 +166,20 @@ are measured in the same run on the same inputs, and each existing speedup is mu
 
 Measured ratios, fp32 out of the box vs bf16 fused (M4 Pro, batch 1):
 
-| | decode (128 tokens) | prefill 512 | prefill 2048 | prefill 8192 |
-|---|---|---|---|---|
-| siso-1.5b | 30.8 vs 13.6 ms/token (2.26x) | 332 vs 219 ms (1.52x) | 1353 vs 841 ms (1.61x) | 5414 vs 3460 ms (1.56x) |
+|           | decode (128 tokens)           | prefill 512           | prefill 2048            | prefill 8192             |
+| --------- | ----------------------------- | --------------------- | ----------------------- | ------------------------ |
+| siso-1.5b | 30.8 vs 13.6 ms/token (2.26x) | 332 vs 219 ms (1.52x) | 1353 vs 841 ms (1.61x)  | 5414 vs 3460 ms (1.56x)  |
 | mimo-1.5b | 31.7 vs 13.9 ms/token (2.28x) | 707 vs 281 ms (2.52x) | 3406 vs 1146 ms (2.97x) | 18004 vs 4644 ms (3.88x) |
 
 Headline speedups, both ways:
 
-| result | siso-1.5b vs bf16 / vs fp32 | mimo-1.5b vs bf16 / vs fp32 |
-|---|---|---|
-| hybrid W4 + cert decoding, held-out prompts (`results/1.5b/fast`, `fast_mimo`) | 3.54x / 8.02x | 2.76x / 6.33x |
-| hybrid W4 + cert decoding, WikiText | 3.78x / 8.53x | 2.86x / 6.53x |
-| append 16 cached documents vs reading them (`results/compose`) | 70x / 109x | 87x / 339x |
-| same, from packed (codec) segments | 3.6x / 5.6x | 3.8x / 14.9x |
-| restore an 8192-token context from its checkpoint vs prefill (`results/state_checkpoint`) | 47x / 73x | 51x / 200x |
+| result                                                                                      | siso-1.5b vs bf16 / vs fp32 | mimo-1.5b vs bf16 / vs fp32 |
+| ------------------------------------------------------------------------------------------- | --------------------------- | --------------------------- |
+| hybrid W4 + cert decoding, held-out prompts (`results/1.5b/fast`, `fast_mimo`)          | 3.54x / 8.02x               | 2.76x / 6.33x               |
+| hybrid W4 + cert decoding, WikiText                                                         | 3.78x / 8.53x               | 2.86x / 6.53x               |
+| append 16 cached documents vs reading them (`results/compose`)                            | 70x / 109x                  | 87x / 339x                  |
+| same, from packed (codec) segments                                                          | 3.6x / 5.6x                 | 3.8x / 14.9x                |
+| restore an 8192-token context from its checkpoint vs prefill (`results/state_checkpoint`) | 47x / 73x                   | 51x / 200x                  |
 
 The bf16 column is the fair comparison; the fp32 column is the total gain over running the checkpoint
 as it comes. MIMO's fp32 prefill is slow op by op (the rank-4 updates), so its fp32
@@ -191,15 +191,15 @@ token than at 2048, which may include memory pressure.
 The tests compare the MLX port with outputs dumped from the official `mamba_ssm` CUDA kernels (golden
 files), with the PyTorch reference in fp32/fp64, and every fused kernel with the op-by-op path:
 
-| file | checks |
-|---|---|
-| `tests/test_reference_golden.py` | PyTorch reference vs CUDA golden outputs (suite and tolerances in `tests/_golden_suite.py`) |
-| `tests/test_mlx_parity.py` | MLX vs golden, vs torch fp32/fp64, chunked vs step-by-step, quantization hooks |
-| `tests/test_precision.py` | native bf16/fp16 and wrapped angles vs fp32/fp64 |
-| `tests/test_kernels.py` | fused Metal kernels vs the op-by-op path, W4 deploy weights, pipelined generation |
-| `tests/test_speculative.py` | speculative decoders reproduce greedy decoding; multi-token kernel = decode kernel looped, bit-exact |
-| `tests/test_certified.py`, `test_qstate.py`, `test_statecodec.py`, `test_compose.py` | certified argmax, quantized-state kernel, state codec, document composition |
-| `tests/test_studies.py` | smoke tests for the quantization studies |
+| file                                                                                         | checks                                                                                               |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `tests/test_reference_golden.py`                                                           | PyTorch reference vs CUDA golden outputs (suite and tolerances in `tests/_golden_suite.py`)        |
+| `tests/test_mlx_parity.py`                                                                 | MLX vs golden, vs torch fp32/fp64, chunked vs step-by-step, quantization hooks                       |
+| `tests/test_precision.py`                                                                  | native bf16/fp16 and wrapped angles vs fp32/fp64                                                     |
+| `tests/test_kernels.py`                                                                    | fused Metal kernels vs the op-by-op path, W4 deploy weights, pipelined generation                    |
+| `tests/test_speculative.py`                                                                | speculative decoders reproduce greedy decoding; multi-token kernel = decode kernel looped, bit-exact |
+| `tests/test_certified.py`, `test_qstate.py`, `test_statecodec.py`, `test_compose.py` | certified argmax, quantized-state kernel, state codec, document composition                          |
+| `tests/test_studies.py`                                                                    | smoke tests for the quantization studies                                                             |
 
 The golden files (~1 GB) are not in git; tests that need them, or weights that are missing, are skipped.
 They go in `tests/golden/{siso,mimo}-187m/` (`meta.json`, `modules.txt`, `layers_text.npz`,
