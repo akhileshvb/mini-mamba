@@ -1,4 +1,4 @@
-"""Analysis-section figures: two lettered composites and the single panels they are built from."""
+"""Analysis-section figures: two lettered composites and the single panels behind them."""
 import numpy as np
 import pandas as pd
 from plotnine import (
@@ -60,7 +60,7 @@ def log10_power_labels(values):
 
 
 def bytes_vs_time():
-    """ms per token vs. weight bytes read, op-by-op and fused, against the bandwidth floor, 1.5B models (1.5b/stack.csv)."""
+    """ms/token vs. weight bytes read, op-by-op and fused, against bandwidth floor, 1.5B models (1.5b/stack.csv)."""
     names = {"bf16": "bf16, op-by-op", "bf16 + kernels": "bf16, fused", "W8 + kernels": "W8, fused", "W4 + kernels": "W4, fused"}
     st = frame("1.5b/stack.csv")
     st = st[st.config.isin(names)].copy()
@@ -80,7 +80,7 @@ def bytes_vs_time():
 
 
 def decode_breakdown():
-    """Decode step time split into SSM core, output head and the rest, op-by-op vs. fused (kernels_breakdown.csv, 1.5b/)."""
+    """Decode step time: SSM core, output head, rest; op-by-op vs. fused (kernels_breakdown.csv, 1.5b/)."""
     br = pd.concat([frame("kernels_breakdown.csv"), frame("1.5b/kernels_breakdown.csv")])
     br = br[br.part == "decode"].copy()
     for c in ("ssm_core_ms", "lm_head_ms", "without_ssm_core_ms"):
@@ -98,7 +98,7 @@ def decode_breakdown():
 
 
 def self_draft(keep=tuple(MODEL)):
-    """Decode tokens/s with and without self-speculative drafting at bf16 and W4 (stack.csv for 187M, 1.5b/stack.csv for 1.5B)."""
+    """Decode tokens/s with/without self-speculative drafting, bf16 and W4 (stack.csv: 187M, 1.5b/stack.csv: 1.5B)."""
     cfgs = (("bf16 + kernels", "bf16", "no drafter"), ("bf16 + kernels + spec (W4 draft)", "bf16\n+ self-draft", "self-draft"),
             ("W4 + kernels", "W4", "no drafter"), ("W4 + kernels + spec (W3 RTN draft)", "W4\n+ self-draft", "self-draft"))
     d = []
@@ -120,7 +120,7 @@ def self_draft(keep=tuple(MODEL)):
 
 
 def gain_sensitivity():
-    """Per-head KL when only that head is stored at 4 bits vs. its error gain, 187M models (state_decay_sens.csv, siso_sens/)."""
+    """Per-head KL with only that head at 4 bits vs. its error gain, 187M (state_decay_sens.csv, siso_sens/)."""
     s = pd.concat([frame("siso_sens/state_decay_sens.csv"), frame("state_decay_sens.csv")])
     s["g"], s["kl"] = s.mean_gain.astype(float), s.kl.astype(float)
     s = models(s)
@@ -136,7 +136,7 @@ def gain_sensitivity():
 
 
 def gain_stability():
-    """Rank correlation of per-head gain on other corpora with the calibration gain, 1.5B (state_decay_stability_1.5b.csv)."""
+    """Rank correlation of per-head gain on other corpora with calibration gain, 1.5B (state_decay_stability_1.5b.csv)."""
     st = frame("state_decay_stability_1.5b.csv")
     st["rho"] = st.spearman_vs_cal.astype(float)
     st = models(st)
@@ -162,7 +162,7 @@ def gain_vs_rank(keep=tuple(MODEL)):
 
 
 def compose_decay():
-    """State surviving a document relative to a 4k-token prefix, vs. how much context precedes it (compose/<model>.json)."""
+    """State surviving a document relative to 4k-token prefix, vs. preceding context length (compose/<model>.json)."""
     d = []
     for m in MODEL:
         for r in load_json(f"compose/{m}.json")["decay"]:
@@ -183,7 +183,7 @@ def compose_decay():
 
 
 def rank_pruning():
-    """KL when removing MIMO rank components together vs. the sum of single removals, MIMO-187M (rank_prune.csv)."""
+    """KL removing MIMO rank components together vs. sum of single removals, MIMO-187M (rank_prune.csv)."""
     r = frame("rank_prune.csv")
     r = r[r.kind == "per-head (masked)"].copy()
     r["f"] = 100 * r.fraction_removed.astype(float)
@@ -198,7 +198,7 @@ def rank_pruning():
 
 
 def gain_map():
-    """Per-head error gain by layer, heads sorted within each layer, all models (state_decay_gain_<model>.npy)."""
+    """Per-head error gain by layer, heads sorted within layer, all models (state_decay_gain_<model>.npy)."""
     d = []
     for m in MODEL:
         g = np.load(RESULTS / f"state_decay_gain_{m}.npy")
@@ -235,11 +235,11 @@ def head_ordering():
 
 
 def roofline():
-    """ms per token vs. GB read per emitted token, labelled with % of peak bandwidth, all models.
+    """ms/token vs. GB read per emitted token, labelled with % of peak bandwidth, all models.
 
     Reads stack.csv, 1.5b/stack.csv and, for speculative decoding, 1.5b/fast{,_mimo}/spec_fast.csv. Bytes per emitted
-    token under speculation are estimated as one target pass plus three W8 187M drafter steps on model-drafted rounds,
-    divided by the tokens accepted per verify.
+    token under speculation estimated as one target pass plus three W8 187M drafter steps on model-drafted rounds,
+    divided by tokens accepted per verify.
     """
     labels = {"bf16 + kernels": "bf16", "W8 + kernels": "W8", "W4 + kernels": "W4", "mlx-lm PR #1021": "mlx-lm"}
     small = pd.read_csv(RESULTS / "stack.csv")
@@ -282,7 +282,7 @@ def roofline():
 
 
 def batch_speedup():
-    """Measured int8-vs-fp32-state decode speedup vs. batch size, against a pure bytes model, 1.5B.
+    """Measured int8-vs-fp32-state decode speedup vs. batch size, against pure bytes model, 1.5B.
 
     Reads state_decay_throughput_1.5b.csv; the bytes model uses SISO-1.5B bf16 weights (1.5b/stack.csv) and its
     per-sequence fp32 and int8 state sizes (state_decay_kernel_1.5b_siso.csv).
@@ -316,7 +316,7 @@ def batch_speedup():
 
 
 def activation_quant():
-    """KL of W4 RTN / GPTQ / GPTQ+Hadamard models with bf16, 8-bit and 4-bit activations, 187M (deploy_table.csv)."""
+    """KL of W4 RTN / GPTQ / GPTQ+Hadamard models, bf16 / 8-bit / 4-bit activations, 187M (deploy_table.csv)."""
     methods = {"W4 RTN, vocab bf16": "RTN", "W4 GPTQ, vocab bf16": "GPTQ",
                "W4 GPTQ + residual Hadamard, vocab bf16": "GPTQ +\nHadamard"}
     acts = {"weight-only": "bf16 activations", "A8in": "8-bit inputs", "A4in": "4-bit inputs"}
@@ -338,7 +338,7 @@ def activation_quant():
 
 
 def rank_per_layer():
-    """KL from dropping one MIMO rank per layer vs. the all-W4 model, MIMO-187M (rank_contrib_layer.csv, deploy_table.csv)."""
+    """KL from dropping one MIMO rank per layer vs. all-W4 model, MIMO-187M (rank_contrib_layer.csv, deploy_table.csv)."""
     r = pd.read_csv(RESULTS / "rank_contrib_layer.csv")
     g = r.groupby("layer").kl.agg(["min", "max"]).reset_index()
     g["L"] = g.layer + 1

@@ -1,4 +1,4 @@
-"""Results-section figures: three lettered composites and the single panels they were developed from."""
+"""Results-section figures: three lettered composites and the single panels behind them."""
 import numpy as np
 import pandas as pd
 from plotnine import (
@@ -34,9 +34,8 @@ LADDER = ["mlx-lm port", "fused kernels", "+ 187M drafter", "+ exact verify", "+
           "+ W4 target, cert. head"]
 
 
-# ---------------------------------------------------------------- shared data
 def ladder_data():
-    """Decode tokens/s at each step of the speculation ladder, per 1.5B model.
+    """Decode tokens/s at each step of speculation ladder, per 1.5B model.
 
     Reads 1.5b/kernels_baseline.csv (mlx-lm port), 1.5b/hybrid/spec_hybrid.csv and 1.5b/fast{,_mimo}/spec_fast.csv.
     """
@@ -71,7 +70,7 @@ def ladder_plot(d, tick_labels, y_title, tick_size):
 
 
 def checkpoint_data(scenarios, control_label):
-    """State-checkpoint size vs. KL per codec family, plus the final codec's point (results/state_checkpoint/<model>.csv)."""
+    """Checkpoint size vs. KL per codec family, plus final codec's point (results/state_checkpoint/<model>.csv)."""
     d, final = [], []
     for m in MODEL:
         for r in rows(f"state_checkpoint/{m}.csv"):
@@ -102,7 +101,7 @@ def recall_data(labels):
 
 
 def stack_1p5b(configs):
-    """Rows of 1.5b/stack.csv for the given configs, with display names and sizes in GB."""
+    """Rows of 1.5b/stack.csv for given configs, with display names and sizes in GB."""
     st = frame("1.5b/stack.csv")
     st = st[st.config.isin(configs)].copy()
     st["weights"] = st.weights_mb.astype(float) / 1e3
@@ -111,9 +110,8 @@ def stack_1p5b(configs):
     return st
 
 
-# ---------------------------------------------------------------- single panels
 def rounding_schemes():
-    """KL over token position for an 8-bit state under three rounding schemes, 187M models (quant_state_rounding_curves.csv)."""
+    """KL vs. token position, 8-bit state, three rounding schemes, 187M models (quant_state_rounding_curves.csv)."""
     c = frame("quant_state_rounding_curves.csv")
     c = c[c.config.str.startswith("ssm 8b")].copy()
     c["scheme"] = pd.Categorical(c.config.str.split(", ").str[-1].map({"rtn": "round-to-nearest", "stochastic": "stochastic",
@@ -129,7 +127,7 @@ def rounding_schemes():
 
 
 def decay_precision():
-    """KL vs. average state bits, uniform vs. decay-aware per-head precision, 187M models (state_decay_alloc_sr.csv)."""
+    """KL vs. avg state bits, uniform vs. decay-aware per-head precision, 187M models (state_decay_alloc_sr.csv)."""
     a = frame("state_decay_alloc_sr.csv")
     a = a[a.kind.isin(["uniform", "decay"])].copy()
     a["avg_bits"], a["kl"] = a.avg_bits.astype(float), a.kl.astype(float)
@@ -144,7 +142,7 @@ def decay_precision():
 
 
 def deployed_state_size():
-    """Recurrent state per sequence for fp32, int8 and decay-aware int8+int4, 1.5B models (state_decay_kernel_1.5b_*.csv)."""
+    """State per sequence: fp32, int8, decay-aware int8+int4; 1.5B models (state_decay_kernel_1.5b_*.csv)."""
     d = []
     for v in ("siso", "mimo"):
         k = [r for r in rows(f"state_decay_kernel_1.5b_{v}.csv") if r["rounding"] == "stochastic"]
@@ -166,7 +164,7 @@ def deployed_state_size():
 
 
 def checkpoint_tradeoff():
-    """Checkpoint size vs. KL for each codec on WikiText and the copy task, all models (state_checkpoint/<model>.csv)."""
+    """Checkpoint size vs. KL per codec on WikiText and copy task, all models (state_checkpoint/<model>.csv)."""
     d, final = checkpoint_data({"wiki2048": "WikiText", "copy": "copy task"}, "codec without decay weight")
     wiki = final[final.scenario == "WikiText"]
     return (ggplot(d, aes("mb", "kl", color="fam")) + geom_line(size=0.7) + geom_point(size=1.5)
@@ -182,7 +180,7 @@ def checkpoint_tradeoff():
 
 
 def append_recall():
-    """Recall NLL on earlier documents for true context, warm/blank segments and last-document-only (compose/<model>.csv)."""
+    """Recall NLL on earlier documents: true context, warm/blank segments, last doc only (compose/<model>.csv)."""
     q = recall_data({"true (run the model)": "model reads everything", "warm segment": "warm preamble (ours)",
                      "blank segment (published composition)": "empty state (prior work)",
                      "last document only": "last document only"})
@@ -194,7 +192,7 @@ def append_recall():
 
 
 def prefill_time():
-    """Prefill seconds vs. prompt length for the mlx-lm port and our op-by-op and fused paths (1.5b/kernels_baseline.csv)."""
+    """Prefill seconds vs. prompt length: mlx-lm port, our op-by-op and fused paths (1.5b/kernels_baseline.csv)."""
     kb = frame("1.5b/kernels_baseline.csv")
     kb = kb[(kb.phase == "prefill") & (kb.batch == "1")].copy()
     kb["L"], kb["s"] = kb.L.astype(int), kb.ms.astype(float) / 1e3
@@ -209,14 +207,14 @@ def prefill_time():
 
 
 def decode_ladder():
-    """Decode tokens/s at each step of the speculation ladder, 1.5B models (see ladder_data)."""
+    """Decode tokens/s at each step of speculation ladder, 1.5B models (see ladder_data)."""
     return ladder_plot(ladder_data(), ["mlx-lm\nport", "fused\nkernels", "+ 187M\ndrafter", "+ exact\nverify",
                                        "+ prompt\nlookup", "+ W8\ntarget", "+ W4,\ncert. head"],
                        "decode throughput (tokens/s)", 6.3)
 
 
 def heldout_speedup():
-    """Speedup over greedy bf16 per prompt category on held-out prompts, 1.5B models (1.5b/fast{,_mimo}/spec_fast.csv)."""
+    """Speedup over greedy bf16 per category of held-out prompts, 1.5B models (1.5b/fast{,_mimo}/spec_fast.csv)."""
     decoders = {"hybrid bf16": "hybrid, bf16 target", "hybrid W4 + cert": "hybrid, W4 target + certified head"}
     cats = {"x_code": "code", "x_chat": "chat", "x_math": "math", "x_structured": "structured", "x_prose": "prose",
             "x_other_language": "other language", "x_rewrite": "rewrite"}
@@ -234,7 +232,7 @@ def heldout_speedup():
 
 
 def memory_breakdown():
-    """Peak memory split into weights and working memory per deployment config, 1.5B models (1.5b/stack.csv)."""
+    """Peak memory, weights vs. working memory, per deployment config, 1.5B models (1.5b/stack.csv)."""
     names = {"mlx-lm PR #1021": "mlx-lm port", "bf16 + kernels": "fused kernels", "W8 + kernels": "+ W8 weights",
              "W4 + kernels": "+ W4 weights"}
     st = stack_1p5b(names)
@@ -304,9 +302,8 @@ PANELS = {
 }
 
 
-# ---------------------------------------------------------------- composite panels
 def speed_quality(ladder):
-    """WikiText perplexity vs. decode tokens/s along the ladder, 1.5B models (1.5b/stack.csv for perplexity)."""
+    """WikiText perplexity vs. decode tokens/s along ladder, 1.5B models (1.5b/stack.csv for perplexity)."""
     ppl = {(r["model"], r["config"]): float(r["ppl"]) for r in rows("1.5b/stack.csv")}
     target = {"mlx-lm port": "mlx-lm PR #1021", "+ prompt lookup": "bf16 + kernels", "+ W8 target": "W8 + kernels",
               "+ W4 target, cert. head": "W4 + kernels"}
@@ -337,7 +334,7 @@ def speed_quality(ladder):
 
 
 def prefill_throughput():
-    """Prefill tokens/s vs. prompt length, mlx-lm port vs. fused kernels, with the 4k speedup (1.5b/kernels_baseline.csv)."""
+    """Prefill tokens/s vs. prompt length, mlx-lm port vs. fused kernels, with 4k speedup (1.5b/kernels_baseline.csv)."""
     kb = frame("1.5b/kernels_baseline.csv")
     kb = kb[(kb.phase == "prefill") & (kb.batch == "1") & (kb.impl != "op-by-op")].copy()
     kb["L"], kb["tps"] = kb.L.astype(int), kb.tokens_per_s.astype(float)
@@ -357,7 +354,7 @@ def prefill_throughput():
 
 
 def peak_memory():
-    """Peak memory (weights + working memory) per deployment config with reduction vs. mlx-lm, 1.5B models (1.5b/stack.csv)."""
+    """Peak memory (weights + working) per deployment config, reduction vs. mlx-lm, 1.5B models (1.5b/stack.csv)."""
     names = {"mlx-lm PR #1021": "mlx-lm\nport", "bf16 + kernels": "fused\nkernels", "W8 + kernels": "+ W8",
              "W4 + kernels": "+ W4"}
     st = stack_1p5b(names)
@@ -394,7 +391,7 @@ def decay_bits():
 
 
 def codec():
-    """Checkpoint size vs. KL per codec on WikiText, with the final codec's size and ratio (state_checkpoint/<model>.csv)."""
+    """Checkpoint size vs. KL per codec on WikiText, with final codec's size and ratio (state_checkpoint/<model>.csv)."""
     d, final = checkpoint_data({"wiki2048": "WikiText"}, "codec, no decay weight")
     final["lab"] = [f"{mb:.2f} MB\n{r:.0f}×" for mb, r in zip(final.mb, final.ratio, strict=True)]
     return (ggplot(d, aes("mb", "kl", color="fam")) + geom_line(size=0.7) + geom_point(size=1.4)
@@ -421,7 +418,7 @@ def compose_recall():
 
 
 def resume():
-    """Time to resume a context: prefill vs. loading checkpoints vs. appending cached states, 1.5B (compose/<model>.json)."""
+    """Time to resume context: prefill vs. loading checkpoints vs. appending cached states, 1.5B (compose/<model>.json)."""
     d, lab = [], []
     for m in ("siso-1.5b", "mimo-1.5b"):
         latency = load_json(f"compose/{m}.json")["latency"]

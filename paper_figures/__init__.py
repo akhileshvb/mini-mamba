@@ -1,1 +1,1 @@
-"""Figures for the paper, generated from the measurements in results/. Run with `python -m paper_figures`."""
+"""Paper figures, generated from measurements in results/. Run with `python -m paper_figures`."""

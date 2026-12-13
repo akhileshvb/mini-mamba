@@ -1,4 +1,4 @@
-"""Shared paths, palette, plot theme, data helpers and the PDF panel assembly used by every figure."""
+"""Shared paths, palette, plot theme, data helpers and PDF panel assembly used by every figure."""
 import csv
 import io
 import json
@@ -58,25 +58,24 @@ def load_json(name):
 
 
 def models(df, col="model"):
-    """Replace model ids with display names, as a categorical in the canonical model order."""
+    """Model ids -> display names, as categorical in canonical model order."""
     present = set(df[col].map(MODEL))
     df[col] = pd.Categorical(df[col].map(MODEL), [v for v in MODEL.values() if v in present])
     return df
 
 
 def save_panel(p, out, name, w=5.5, h=2.2):
-    """Write a single-panel figure as out/<name>.pdf and .png."""
+    """Write single-panel figure as out/<name>.pdf and .png."""
     p = p + theme(figure_size=(w, h), plot_title=element_blank())
     for ext in ("pdf", "png"):
         p.save(out / f"{name}.{ext}", dpi=300, verbose=False)
 
 
-# ---------------------------------------------------------------- multi-panel assembly
 PT = 72  # PDF points per inch
 
 
 def _align_floor_labels(fig):
-    """Rotate any 'GB/s floor' label to the on-screen angle of the line ms = GB / 273 and seat it just below the line."""
+    """Rotate any 'GB/s floor' label to on-screen angle of line ms = GB / 273; seat it just below the line."""
     fig.canvas.draw()
     px = fig.dpi / 72
 
@@ -101,7 +100,7 @@ def _align_floor_labels(fig):
 
 
 def _place_tag(fig, tag):
-    """Put the panel letter at the top-left corner of the panel's drawn content (y-axis title, strips, legend)."""
+    """Put panel letter at top-left corner of panel's drawn content (y-axis title, strips, legend)."""
     fig.canvas.draw()
     r = fig.canvas.get_renderer()
     boxes = [ax.get_tightbbox(r) for ax in fig.axes]

@@ -78,7 +78,6 @@ def compression():
     """Quantized state update, decay-aware precision, checkpoint codec and composable context caches."""
     fig, axs = layout([[6.4, 5.6], [6.2, 5.8]])
 
-    # (a) state update with quantization and error feedback
     ax = axs[0]
     W, H = 6.4, 3.6
     canvas(ax, W, H)
@@ -117,7 +116,6 @@ def compression():
     ax.text(0.05, 0.4, r"$\mathrm{Var}(e)\propto g=1/(1-\alpha^2)$", fontsize=8)
     caption(ax, "(a) Quantized state update with error feedback")
 
-    # (b) decay-aware per-head precision
     ax = axs[1]
     W, H = 5.6, 3.6
     canvas(ax, W, H)
@@ -143,7 +141,6 @@ def compression():
     ax.text(2.8, 0.18, "heads sorted by error gain (slower decay)", ha="center", va="center", fontsize=7.5, color=G)
     caption(ax, "(b) Decay-aware per-head precision")
 
-    # (c) checkpoint codec
     ax = axs[2]
     W, H = 6.2, 3.6
     canvas(ax, W, H)
@@ -168,7 +165,6 @@ def compression():
             ha="center", va="center", fontsize=8)
     caption(ax, "(c) State checkpoint codec")
 
-    # (d) composable context caches
     ax = axs[3]
     W, H = 5.8, 3.6
     canvas(ax, W, H)
@@ -196,7 +192,6 @@ def decode():
     """Fused decode step, chunked-scan prefill, certified output head and one hybrid speculative round."""
     fig, axs = layout([[5.6, 5.6], [4.2, 7.1]])
 
-    # (a) fused decode step
     ax = axs[0]
     W, H = 5.6, 3.6
     canvas(ax, W, H)
@@ -220,7 +215,6 @@ def decode():
     rect(ax, 4.2, 0.45, 0.85, 0.55, r"$W_{\rm out}y$", fs=7.5)
     caption(ax, "(a) Fused decode step")
 
-    # (b) chunked prefill
     ax = axs[1]
     W, H = 5.6, 3.6
     canvas(ax, W, H)
@@ -239,7 +233,6 @@ def decode():
             ha="center", va="center", fontsize=7, color=G)
     caption(ax, "(b) Chunked-scan prefill")
 
-    # (c) certified head
     ax = axs[2]
     W, H = 4.2, 3.6
     canvas(ax, W, H)
@@ -258,7 +251,6 @@ def decode():
             va="center", fontsize=7, color=G)
     caption(ax, "(c) Certified output head")
 
-    # (d) speculative round
     ax = axs[3]
     W, H = 7.1, 3.6
     canvas(ax, W, H)
