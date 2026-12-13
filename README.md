@@ -209,25 +209,6 @@ then writes the `decode_trimmed.npz` the tests read. They were dumped on an NVID
 run: its "step" states are separate CUDA prefills of lengths 33, 34, 48 and 96 over fixed random ids (see
 `tests/_golden_suite.py`).
 
-## Known upstream issues
-
-In `mamba_ssm` at the vendored commit (`third_party/mamba_ref/COMMIT`), plus one in MLX:
-
-- **No CUDA step-kernel reference for MIMO.** The CuTe step kernel needs `nvidia-cutlass-dsl` >= 4.7,
-  which needs an `apache-tvm-ffi` newer than TileLang 0.1.8 accepts.
-- **TileLang recompiles the MIMO kernel for every sequence length** and crashed with
-  `CUDA_ERROR_ILLEGAL_ADDRESS` after several lengths in one session. The golden length-32 MIMO
-  snapshot is off by a fixed offset (`scripts/mimo_golden_consistency.py`).
-- **The upstream MIMO PyTorch reference rotates the wrong pairs.** `mamba3_MIMO_step_ref`
-  (`tests/ops/tilelang/test_mamba3_mimo.py:368-379`) rotates `(2i, 2i+1)`, but both MIMO kernels
-  pair `i` with `N/2 + i`. The golden data agrees with the kernels.
-- **`Mamba3.forward` → `step()` shape bug.** In decode, `forward` passes `u` of shape `(B, 1, D)` to
-  `step()`, which expects `(B, D)` (`modules/mamba3.py:171-172`).
-- **Dead dtype conversion in `load_state_dict_hf`.** It returns before the `dtype` conversion
-  (`utils/hf.py:18-22`). Harmless, because `load_state_dict` copies into typed parameters.
-- **MLX 0.32.4: a 1-token chunked prefill from a cached state hung the Metal GPU** (not reproduced further).
-  `M.forward_chunked` routes `L == 1` to the step path.
-
 ## License
 
 MIT (see [`LICENSE`](LICENSE)). `third_party/mamba_ref/` is Apache-2.0 (its own `LICENSE`); the Mamba-3

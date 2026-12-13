@@ -328,7 +328,7 @@ def _cross_steps(backend, npz, spec, floor, layers):
     """One step() from golden states `src` on all_ids[tok] vs golden `dst`, per spec cross step. MIMO
     `dst` is CUDA prefill, so our step vs CUDA prefill (only CUDA anchor of MIMO decode). Reliable ones
     asserted (all four states <= EPS, aggregated per layer); unreliable source (MIMO length-32
-    snapshot, see README) info only."""
+    snapshot, off by a fixed offset: scripts/mimo_golden_consistency.py) info only."""
     rows = {}
     for src, dst, tok, reliable in spec.cross_steps:
         _, states = backend.step(npz["all_ids"][:, tok], golden_states(npz, src, backend.cfg))
