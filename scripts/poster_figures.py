@@ -1,4 +1,4 @@
-"""Poster figures from the result files in results/ (no model runs). Writes results/poster/*.{png,pdf}.
+"""Poster figures from result files in results/ (no model runs) -> results/poster/*.{png,pdf}.
 
     python scripts/poster_figures.py
 
@@ -6,13 +6,13 @@ Decay-aware state quantization (eval/state_decay.py, mamba3/qstate.py):
   dsq_1_decay_map       per (layer, head) error build-up g = 1 / (1 - α²), 187M and 1.5B
   dsq_2_sensitivity     4-bit KL when only one head's state is quantized, vs that head's g
   dsq_3_pareto          KL vs average state bits: uniform vs decay-aware vs shuffled (control)
-  dsq_4_kernel_quality  the real int8 / int8+int4 kernel: ΔNLL vs the fp32 state, fastest vs random heads
+  dsq_4_kernel_quality  real int8 / int8+int4 kernel: ΔNLL vs fp32 state, fastest vs random heads
   dsq_5_throughput      decode speedup vs batch, and state memory per sequence
   dsq_6_stability       is g a property of the model or the text? calibration vs other corpora
 Mamba-3 analysis:
   mamba_spec_decode     self-speculative decoding at 1.5B: speedup vs draft length, rollback strategies
-  mamba_kernels         fused Metal kernels vs op-by-op vs the mlx-lm port
-  mamba_decode_breakdown where decode time goes: SSM core vs the rest, 187M vs 1.5B
+  mamba_kernels         fused Metal kernels vs op-by-op vs mlx-lm port
+  mamba_decode_breakdown where decode time goes: SSM core vs rest, 187M vs 1.5B
 Missing inputs skip their figure.
 """
 
@@ -68,8 +68,6 @@ def save(fig, name: str) -> None:
 def note(ax, text, x=0.02, y=0.97, **kw):
     ax.text(x, y, text, transform=ax.transAxes, va="top", ha="left", color=INK2, fontsize=9.5, **kw)
 
-
-# ---------------------------------------------------------------- decay-aware state quantization
 
 def dsq_decay_map():
     models = [m for m in ("mimo-187m", "mimo-1.5b") if (R / f"state_decay_gain_{m}.npy").exists()]
@@ -146,7 +144,7 @@ def dsq_pareto():
         ax.set_yscale("log")
         ax.set_xlabel("average bits per state value")
         ax.set_title(MODEL_NAME[model], loc="left")
-        # bits saved at equal quality: interpolate uniform's log KL at the decay points
+        # bits saved at equal quality: interpolate uniform's log KL at decay points
         u = sorted((float(r["avg_bits"]), float(r["kl"])) for r in mr if r["kind"] == "uniform")
         ub, uk = np.array(u).T
         d = sorted((float(r["avg_bits"]), float(r["kl"])) for r in mr if r["kind"] == "decay")
@@ -195,7 +193,6 @@ def dsq_kernel_quality():
     ax.set_title("Real quantized-state kernel, WikiText", loc="left")
     note(ax, "187M: 4 × 4096 tokens, 1.5B: 2 × 4096", x=0.0, y=-0.12)
     ax.legend(loc="upper left", fontsize=8.5)
-    # state memory per sequence
     style(ax2)
     mem = []
     for m in models:
@@ -223,7 +220,7 @@ def dsq_throughput():
         print("skip: no throughput results")
         return
     rr = [r for f in files for r in rows(f)]
-    # results/state_decay_throughput.json was written with older config names
+    # state_decay_throughput.json uses older config names
     base = {"fp32 state, fused kernel", "fp32 fused (before)"}
     best = {"int8 + int4 fastest 40%", "int8+int4 40%", "int8 + int4 40%"}
     fig, ax = plt.subplots(figsize=(6.0, 4.2))
@@ -279,7 +276,7 @@ def dsq_stability():
         a.set_xlabel(xlabel)
     ax.legend(loc="upper left", fontsize=8.5)
     ax.set_title("Calibrated once on WikiText train; tested on…", loc="left")
-    # scatter: calibration g vs random-token g, biggest model available
+    # calibration g vs random-token g, largest model available
     m = models[-1]
     style(ax3)
     gc = np.array(ph[f"{m}/calibration"])
@@ -300,8 +297,6 @@ def dsq_stability():
     ax3.legend(loc="upper left", fontsize=8.5, markerscale=1.8)
     save(fig, "dsq_6_stability")
 
-
-# ---------------------------------------------------------------- Mamba-3 analysis
 
 def mamba_spec_decode():
     f = R / "1.5b" / "spec_decode.csv"
@@ -329,7 +324,6 @@ def mamba_spec_decode():
     ax.legend(loc="upper left", fontsize=9, ncol=2)
     note(ax, "at 187M: no speedup (best 0.94×): the draft is\nbarely cheaper when decode is overhead-bound",
          y=0.14)
-    # rollback strategies
     style(ax2)
     rbs = [("recompute", "recompute accepted tokens"), ("rebuild", "rebuild from scan inputs"),
            ("states", "store every step's state")]

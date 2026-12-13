@@ -1,21 +1,17 @@
 """The two systems the demo compares, loaded once and run one at a time.
 
-naive      siso-1.5b as a plain reference implementation: fp32 weights, every operation run one at a
-           time in MLX (no custom Metal kernels, no mx.compile, no quantization), the prompt read one
-           token at a time, then greedy decoding one token per forward pass.
-optimized  the same model with everything this project built: fused Metal kernels, the chunked
-           prefill scan, a 4-bit (GPTQ + Hadamard) target, the certified exact-argmax lm_head, and
-           hybrid speculative decoding (the 187M Mamba-3 drafts, n-gram lookup copies, one fused
-           multi-token verify pass accepts or rejects; mamba3/speculative.py).
+naive      siso-1.5b as plain reference: fp32 weights, op-by-op MLX (no custom Metal kernels, no mx.compile,
+           no quantization), prompt read one token at a time, greedy decoding one token per forward pass.
+optimized  same model with fused Metal kernels, chunked prefill scan, 4-bit (GPTQ + Hadamard) target,
+           certified exact-argmax lm_head, and hybrid speculative decoding (187M Mamba-3 draft and n-gram
+           lookup propose, one fused multi-token verify pass accepts or rejects; mamba3/speculative.py).
 
-Both decode greedily, so differences in the text come only from the optimized model's 4-bit
-weights; `reference_nll` scores any text under the naive fp32 model, to put a number on that.
+Both decode greedily, so text differences come only from the 4-bit weights; `reference_nll` scores any text
+under the naive fp32 model to quantify that.
 
-Long documents (Engine.read_document): both sides read the document in chunks, as any Mamba
-implementation reads a known text: the optimized side with the fused chunked-scan kernels, the naive
-side with the same scan written op by op in fp32. The optimized side then keeps the 1.5B's state as a
-compressed checkpoint (mamba3/statecodec.py, ~2 MB instead of 51.7 MB) and every question starts from
-that checkpoint; the naive side keeps its fp32 state as is.
+Long documents (Engine.read_document): both sides read in chunks (optimized: fused chunked-scan kernels;
+naive: same scan op by op in fp32). Optimized side keeps the 1.5B state as compressed checkpoint
+(mamba3/statecodec.py) and each question starts from it; naive side keeps its fp32 state.
 """
 
 from __future__ import annotations
@@ -47,16 +43,16 @@ class Cancelled(Exception):
 
 @dataclass
 class Document:
-    """A long text both systems have read: the optimized side as a checkpoint, the naive side as its state."""
+    """Long text both systems have read: optimized side keeps a checkpoint, naive side its state."""
     name: str
     tokens: int
-    checkpoint: bytes                      # the 1.5B's state after the document (mamba3/statecodec.py)
-    draft_cache: M.Cache                   # the 187M draft's state (9.7 MB, kept as is)
+    checkpoint: bytes                      # 1.5B state after document (mamba3/statecodec.py)
+    draft_cache: M.Cache                   # 187M draft state, uncompressed
     ids: list[int]
-    fast_read_s: float                     # both optimized models reading the document
-    checkpoint_s: float                    # encoding the checkpoint
-    state_bytes: int                       # the 1.5B's state as held in memory, for comparison
-    naive_cache: M.Cache                   # the naive model's fp32 state after the document
+    fast_read_s: float                     # target + draft reading document
+    checkpoint_s: float                    # encoding checkpoint
+    state_bytes: int                       # in-memory size of 1.5B state, for comparison
+    naive_cache: M.Cache                   # naive fp32 state after document
     naive_read_s: float
 
 
@@ -69,7 +65,7 @@ class Engine:
         log("loading the optimized model (siso-1.5b W4 + certified head + siso-187m draft) ...")
         cfg = self.ncfg
         target = Q.load_qparams(root("weights/siso-1.5b-w4"))
-        head = certified.load_or_build(cfg, target["lm_head.weight"], "siso-1.5b")   # tied: the bf16 embedding
+        head = certified.load_or_build(cfg, target["lm_head.weight"], "siso-1.5b")   # tied: bf16 embedding
         dcfg, dp = M.load_model(root("weights/siso-187m-mlx"), prec=FAST)
         draft, draft_rows = prepare_draft(dp)
         self.fast = HybridSpecDecoder(cfg, target, dcfg, draft, FAST, k_max=3, refine=True,
@@ -83,19 +79,16 @@ class Engine:
         self.warm_ids = self.encode("Warm up the compiled shapes.")
         self.fast.warmup(self.warm_ids)
         self.fast.generate(self.warm_ids, 8)
-        self.naive_read(np.full(4, BOS, np.int32))                   # first calls build MLX's graphs
+        self.naive_read(np.full(4, BOS, np.int32))                   # first calls build MLX graphs
         self.naive_chunked_read(self.warm_ids)
         mx.clear_cache()
 
     def warm_up(self, system: str) -> None:
-        """A short untimed run right before a timed one: after the machine sits idle the GPU clocks
-        down and buffers may be paged out, which would make the first timed run look slow."""
+        """Untimed run right before a timed one: after idle, GPU clocks down and buffers may be paged out."""
         if system == "fast":
             self.fast.generate(self.warm_ids, 8)
         else:
             self.naive_read(self.warm_ids[:4])
-
-    # -- text ------------------------------------------------------------------------------------------
 
     def encode(self, text: str, bos: bool = True) -> np.ndarray:
         ids = self.tok(text, add_special_tokens=False).input_ids
@@ -108,8 +101,6 @@ class Engine:
         if self.cancel.is_set():
             raise Cancelled
 
-    # -- naive -----------------------------------------------------------------------------------------
-
     def _naive_step(self, tok: mx.array, cache: M.Cache):
         _, lg, cache = M.model_step(self.ncfg, self.naive, tok, cache, NAIVE)
         nxt = mx.argmax(lg, axis=-1)
@@ -117,8 +108,8 @@ class Engine:
         return nxt, cache
 
     def naive_read(self, ids: np.ndarray, cache: M.Cache | None = None, on_progress=None):
-        """Read tokens one at a time. Returns (next token, cache, seconds, tokens read). Stops early on
-        cancel (then tokens read < len(ids))."""
+        """Read tokens one at a time -> (next token, cache, seconds, tokens read). Stops early on cancel
+        (then tokens read < len(ids))."""
         cache = M.init_cache(self.ncfg, 1) if cache is None else cache
         t0, nxt, n = time.perf_counter(), None, 0
         for n, t in enumerate(ids, 1):
@@ -132,8 +123,8 @@ class Engine:
 
     def naive_generate(self, prompt: np.ndarray, n_new: int, on_tokens, on_progress=None, cache: M.Cache | None = None,
                        stop: tuple[int, ...] = STOP, loop_stop: int = 0):
-        """Read the prompt, then greedy decoding. on_tokens(list of ids). Returns stats. loop_stop: as
-        in HybridSpecDecoder.generate."""
+        """Read prompt, then greedy decode. on_tokens(list of ids). Returns stats. loop_stop: as in
+        HybridSpecDecoder.generate."""
         t0 = time.perf_counter()
         tok, cache, read_s, _ = self.naive_read(prompt, cache, on_progress)
         self._check()
@@ -149,12 +140,10 @@ class Engine:
         t2 = time.perf_counter()
         return {"tokens": out, "read_s": read_s, "prompt_tokens": int(len(prompt)), "gen_s": t2 - t1, "total_s": t2 - t0}
 
-    # -- optimized -------------------------------------------------------------------------------------
-
     def fast_generate(self, prompt: np.ndarray, n_new: int, on_tokens, document: Document | None = None,
                       stop: tuple[int, ...] = STOP, loop_stop: int = 0):
-        """on_tokens(list of ids, source) with source "target", "draft" or "ngram". With a document,
-        the run starts by restoring its checkpoint (counted in read_s). Returns stats."""
+        """on_tokens(list of ids, source), source "target", "draft" or "ngram". With a document, run starts
+        by restoring its checkpoint (counted in read_s). Returns stats."""
         def stream(ids, source):
             self._check()
             on_tokens(list(map(int, ids)), source)
@@ -167,11 +156,9 @@ class Engine:
                 "gen_s": r.seconds, "total_s": total, "tokens_per_pass": r.tokens_per_round if r.accepted else 1.0,
                 "ngram_rounds": st["ngram_rounds"], "draft_rounds": st["model_rounds"]}
 
-    # -- long documents --------------------------------------------------------------------------------
-
     def read_document(self, name: str, text: str) -> Document:
-        """Both sides read the document in chunks, each timed after a short untimed warm-up; then the
-        optimized side encodes its checkpoint (timed separately)."""
+        """Both sides read document in chunks, each timed after untimed warm-up; optimized side then encodes
+        its checkpoint (timed separately)."""
         ids = self.encode(text)
         self.warm_up("fast")
         t0 = time.perf_counter()
@@ -181,7 +168,7 @@ class Engine:
         blob = statecodec.encode(ctx.cache, self.gain, theta=3e-3)
         checkpoint_s = time.perf_counter() - t0
         draft_cache, tokens, state_bytes = ctx.draft_cache, ctx.tokens, statecodec.dense_bytes(ctx.cache)
-        del ctx                                                     # the 1.5B's dense state: only the checkpoint is kept
+        del ctx                                                     # dense 1.5B state: keep only checkpoint
         mx.clear_cache()
         self.naive_chunked_read(ids[:256])
         t0 = time.perf_counter()
@@ -194,7 +181,7 @@ class Engine:
         return doc
 
     def document_context(self, doc: Document) -> Context:
-        """The optimized side's starting point for a question: the checkpoint, decoded (~60 ms)."""
+        """Optimized side's starting point for a question: the decoded checkpoint."""
         return Context(statecodec.decode(doc.checkpoint), doc.draft_cache, doc.ids)
 
     def naive_chunked_read(self, ids: np.ndarray) -> M.Cache:
@@ -202,12 +189,9 @@ class Engine:
         mx.eval([st.arrays() for st in cache])
         return cache
 
-    # -- quality ---------------------------------------------------------------------------------------
-
     def reference_nll(self, prefix: np.ndarray, tokens: list[int], cache: M.Cache | None = None) -> float:
-        """Mean negative log-likelihood (nats per token) of `tokens` following `prefix` under the naive
-        fp32 model; `cache` is its state after anything before the prefix. Read with the op-by-op
-        chunked scan (the same function as the token loop, faster)."""
+        """Mean NLL (nats/token) of `tokens` following `prefix` under naive fp32 model; `cache` is its state
+        before prefix. Reads with op-by-op chunked scan (same function as token loop, faster)."""
         tokens = [t for t in tokens if t not in STOP]
         if not tokens:
             return float("nan")

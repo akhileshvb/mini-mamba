@@ -1,10 +1,10 @@
-"""Live demo: the Mamba-3 1.5B, naive vs optimized, side by side in the browser.
+"""Live demo: Mamba-3 1.5B, naive vs optimized, side by side in the browser.
 
-    python -m demo                  # loads the models (~10 s), then opens http://127.0.0.1:8765
+    python -m demo                  # loads models, then opens http://127.0.0.1:8765
     python -m demo --port 9000 --no-browser
 
-Needs weights/siso-1.5b-mlx, weights/siso-1.5b-w4, weights/siso-187m-mlx (see README) and about
-10 GB of free memory. Press Ctrl-C to quit.
+Needs weights/siso-1.5b-mlx, weights/siso-1.5b-w4, weights/siso-187m-mlx (see README), ~10 GB free memory.
+Ctrl-C to quit.
 """
 
 from __future__ import annotations

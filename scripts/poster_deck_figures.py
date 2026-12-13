@@ -1,11 +1,12 @@
-"""Poster figures (docs/poster/template.pptx): PNGs at their printed size, Lato like the poster text.
+"""Poster figures (docs/poster/template.pptx): PNGs at printed size, Lato like poster text.
 
     python scripts/poster_deck_figures.py [--variant mimo] [--out results/poster]
 
 results_speed.png    decode speedup of each method and combination at 1.5B (results/1.5b/stack.json; 187M
                      from results/stack.json if the 1.5B file is missing)
-results_memory.png   memory footprint at the largest size available: weights / working memory (incl. the recurrent state)
-analysis_state.png   KL(unquantized || quantized) vs position with the SSM state rewritten at 8 bits every token: RTN / stochastic / error feedback
+results_memory.png   memory footprint at largest size available: weights / working memory (incl. recurrent state)
+analysis_state.png   KL(unquantized || quantized) vs position, SSM state rewritten at 8 bits every token:
+                     RTN / stochastic / error feedback
 analysis_spec.png    speculative decoding settings at 1.5B (results/1.5b/spec_decode.csv): rollback x draft, k = 8, synced
 """
 
@@ -47,7 +48,7 @@ def frame(ax, axis="x"):
     ax.tick_params(length=0)
 
 
-# (label, stack.json config); None = a gap between groups
+# (label, stack.json config); None = gap between groups
 ROWS = [
     ("mlx-lm port [12]", "mlx-lm PR #1021"),
     ("Ours, bf16", "bf16"),
@@ -71,7 +72,7 @@ def load_stack(path: Path, variant: str) -> dict | None:
 
 
 def ypos():
-    """y of each non-gap row, top to bottom, with a half-row gap between groups."""
+    """y of each non-gap row, top to bottom, half-row gap between groups."""
     ys, y = [], 0.0
     for r in ROWS:
         if r is None:
@@ -83,7 +84,7 @@ def ypos():
 
 
 def group_labels(ax, ys):
-    """Italic group names above each group's first row, right-aligned with the tick labels."""
+    """Italic group names above each group's first row, right-aligned with tick labels."""
     idx = 0
     for i, r in enumerate(ROWS):
         if r is None:
@@ -96,7 +97,7 @@ def group_labels(ax, ys):
 
 
 def fig_speed(stacks: dict, out: Path, variant: str):
-    sizes = ["1.5b"] if stacks.get("1.5b") else ["187m"]          # the poster reports the largest size
+    sizes = ["1.5b"] if stacks.get("1.5b") else ["187m"]          # poster reports largest size
     colors = {"187m": BLUE, "1.5b": RED}
     names = {"187m": "187M", "1.5b": "1.5B"}
     rows = [r for r in ROWS if r is not None]
@@ -146,7 +147,7 @@ def fig_memory(stacks: dict, out: Path, variant: str):
             continue
         r = st[cfg]
         w = r["weights_mb"] / 1e3
-        extra = max(r["prefill_extra_mb"], r["decode_extra_mb"]) / 1e3   # includes the recurrent state (10-54 MB: too thin to draw)
+        extra = max(r["prefill_extra_mb"], r["decode_extra_mb"]) / 1e3   # incl. recurrent state (10-54 MB: too thin to draw)
         left = 0.0
         for v, c in ((w, RED), (extra, NEUTRAL)):
             ax.barh(y, v, left=left, height=0.62, color=c, edgecolor=SURFACE, linewidth=1.5)

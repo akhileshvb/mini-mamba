@@ -1,21 +1,19 @@
-"""Are the MIMO golden prefill snapshots consistent with each other? (fp32 torch reference)
+"""Check MIMO golden prefill snapshots are consistent with each other (fp32 torch reference).
 
 Usage: python scripts/mimo_golden_consistency.py
 
-The MIMO golden "decode" states are separate CUDA prefills of lengths 32, 33, 34, 48, 96. Three checks:
+MIMO golden "decode" states are separate CUDA prefills of lengths 32, 33, 34, 48, 96. Checks:
 
-1. One step() from a golden state vs the next golden state, from length 32 (on all_ids[32]) and
-   from length 33 (on all_ids[33]). Both are one token of the same math, so their errors should be
-   alike. Per layer: angle (rms rad, circular), ssm, k, v (relRMS).
-2. Angle span test. Step from the golden length-32 state through all 64 tokens and compare
-   (ours - golden_32) with (golden_t - golden_32) for spans of 1, 2, 16, 64 tokens. A per-token
-   increment error keeps the relative error flat with span length; a fixed offset in the
-   length-32 run makes it shrink ~1/n. SISO is printed for comparison (its golden steps come from
-   one run of the CUDA step kernel).
-3. KL noise floor of the decode file's parallel_logits: the exact fp32 parallel forward of
-   all_ids[:95] vs parallel_logits (positions 31..94), mean KL(golden || ours) and top-1. This is
-   the CUDA noise at the 64 positions tests/_golden_suite.py:test_05e checks (9.769e-4, the same
-   as the step path's 9.769e-4), next to the forward_len{128,1024,2048} last-32 floor (max 9.59e-4).
+1. One step() from a golden state vs next golden state, from length 32 (on all_ids[32]) and from length 33
+   (on all_ids[33]). Both are one token of same math, so errors should be alike. Per layer: angle (rms rad,
+   circular), ssm, k, v (relRMS).
+2. Angle span test: step from golden length-32 state through all 64 tokens, compare (ours - golden_32) with
+   (golden_t - golden_32) for spans of 1, 2, 16, 64 tokens. Per-token increment error keeps relative error
+   flat with span; fixed offset in length-32 run makes it shrink ~1/n. SISO printed for comparison (its
+   golden steps come from one run of CUDA step kernel).
+3. KL noise floor of decode file's parallel_logits: exact fp32 parallel forward of all_ids[:95] vs
+   parallel_logits (positions 31..94), mean KL(golden || ours) and top-1, i.e. CUDA noise at the 64
+   positions tests/_golden_suite.py:test_05e checks.
 """
 import math
 import sys

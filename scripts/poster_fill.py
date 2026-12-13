@@ -1,11 +1,11 @@
-"""Fill docs/poster/template.pptx's Results / Analysis / Conclusions from the result files; writes a new deck.
+"""Fill docs/poster/template.pptx's Results / Analysis / Conclusions from result files; writes a new deck.
 
     python scripts/poster_deck_figures.py && python scripts/poster_fill.py [--src docs/poster/template.pptx] [--dst docs/poster/poster.pptx]
 
-Also: authors line (from the proposal), the rank-pruning method bullet, real subscripts in the recurrence (Lato has no Unicode subscript
-t), and the speculative decoding bullet's greedy claim (exact in fp32, near-ties can flip in bf16).
-Every number in the text is read from results/ (MIMO; 1.5B from results/1.5b/stack.json when present,
-else the 187M numbers stand in and the text says 187M).
+Also edits authors line, rank-pruning method bullet, recurrence subscripts (Lato has no Unicode subscript t), and
+spec. decoding bullet's greedy claim (exact in fp32, near-ties can flip in bf16).
+Every number is read from results/ (MIMO; 1.5B from results/1.5b/stack.json if present, else 187M numbers,
+and text says 187M).
 """
 
 from __future__ import annotations
@@ -28,8 +28,6 @@ DECL = " ".join(f'xmlns:{k}="{v}"' for k, v in NS.items())
 MAROON = "8C1515"
 AUTHORS = "Tanmay Patel, Akhilesh Balasingam, Aayush Kumar, Minyoung Hwang, Dishay Mehta"
 
-
-# ------------------------------------------------------------------ numbers
 
 def numbers(variant: str = "mimo") -> dict:
     def stack(path):
@@ -63,11 +61,11 @@ def numbers(variant: str = "mimo") -> dict:
         "rank_kl": half["mean_kl"],
         "pre_k": big["bf16"]["prefill_ms"] / big[K]["prefill_ms"], "mem_k": gb(big, "bf16") / gb(big, K),
     }
-    # SISO at the same size (one line in the caption)
+    # SISO at same size (one caption line)
     other = {r["config"]: r for r in json.loads(Path("results/1.5b/stack.json" if s15 else "results/stack.json").read_text())["rows"]
              if r["model"].startswith("siso")}
     n["siso_w4x"], n["siso_specx"] = spd(other, W4), spd(other, SPEC)
-    # zero-shot (187M deploy models), averaged over the 6 tasks
+    # zero-shot (187M deploy models), mean over 6 tasks
     keys = {"lambada_openai": "acc,none", "hellaswag": "acc_norm,none", "piqa": "acc,none", "arc_easy": "acc,none",
             "arc_challenge": "acc_norm,none", "winogrande": "acc,none"}
     def zs(tag):
@@ -100,8 +98,6 @@ def numbers(variant: str = "mimo") -> dict:
     return n
 
 
-# ------------------------------------------------------------------ DrawingML builders
-
 def rpr(sz, b=False, i=False, color=None, baseline=None):
     fill = f'<a:solidFill><a:srgbClr val="{color}"/></a:solidFill>' if color else '<a:solidFill><a:schemeClr val="dk1"/></a:solidFill>'
     attrs = f'lang="en" sz="{sz}"' + (' b="1"' if b else "") + (' i="1"' if i else "") + (f' baseline="{baseline}"' if baseline else "")
@@ -125,7 +121,7 @@ def para(runs: list[str], sz: int, bullet=False, before=0, algn="l"):
 
 
 def rich(text: str, sz: int) -> list[str]:
-    """'**bold maroon label** rest' -> runs (the poster's inline-label style)."""
+    """'**bold maroon label** rest' -> runs (poster's inline-label style)."""
     out = []
     for k, piece in enumerate(text.split("**")):
         if piece:
@@ -160,8 +156,6 @@ def png_size(path: Path) -> tuple[int, int]:
     b = path.read_bytes()[16:24]
     return int.from_bytes(b[:4], "big"), int.from_bytes(b[4:], "big")
 
-
-# ------------------------------------------------------------------ edits
 
 def fix_subscripts(sp):
     """Shape 141: 'hₜ' etc. as real subscripts (baseline -25%), keeping each run's formatting."""
@@ -273,10 +267,10 @@ def build(src: Path, dst: Path, figs: Path):
     fix_subscripts(shape(tree, "141"))
     fix_greedy(shape(tree, "149"))
     replace_text(shape(tree, "143"), "per layer for a real speedup", "per layer, to test for a speedup")
-    concl = shape(tree, "146")                          # header without "Future Work", moved below the Analysis text
+    concl = shape(tree, "146")                          # drop "Future Work"; move below Analysis text
     replace_text(concl, "Conclusions and Future Work", "Conclusions")
     concl.find(".//a:off", NS).set("y", "13500000")
-    sptree.remove(shape(tree, "145"))                   # the empty Discussions / Future Research placeholder
+    sptree.remove(shape(tree, "145"))                   # empty Discussions / Future Research placeholder
 
     # images -> media + rels
     rels_path = work / "ppt/slides/_rels/slide1.xml.rels"
@@ -297,7 +291,7 @@ def build(src: Path, dst: Path, figs: Path):
         sptree.append(el(picture(sid, f"poster {name}", rid, x, y, w, h, descr)))
         return y + h
 
-    # Results: two figures, caption, bullets (column x 8.24M .. 21.49M, below the header at 15.33M)
+    # Results: two figures, caption, bullets (column x 8.24M .. 21.49M, below header at 15.33M)
     x0, colw, top, gap = 8246225, 13250700, 15420000, 300000
     fw = (colw - gap) // 2
     b1 = pic(201, "results_speed", x0, top, fw, "Decode speedup of each method and combination vs. our bf16, MIMO 187M and 1.5B")
@@ -315,7 +309,7 @@ def build(src: Path, dst: Path, figs: Path):
     sptree.append(el(textbox(207, "poster analysis text", ax0, a1 + 60000, aw, 13000000 - (a1 + 60000),
                              [para(rich(t, 2000), 2000, bullet=True, before=0 if i == 0 else 250) for i, t in enumerate(c["analysis"])])))
 
-    # Conclusions (above the references, which start ~18.7M inside shape 148)
+    # Conclusions (above references, which start ~18.7M inside shape 148)
     paras = [para(rich(t, 2100), 2100, bullet=True, before=0 if i == 0 else 300) for i, t in enumerate(c["conclusions"])]
     sptree.append(el(textbox(208, "poster conclusions text", ax0, 14280000, aw, 4300000, paras)))
 

@@ -1,20 +1,18 @@
-"""W4 GPTQ + online residual Hadamard for the 1.5B models, built within a 24 GB laptop's memory.
+"""W4 GPTQ + online residual Hadamard for the 1.5B models, fits in a 24 GB laptop's memory.
 
     python -m scripts.build_w4 --model siso-1.5b --out weights/siso-1.5b-w4
 
-The method of mamba3/quant.py build() ("W4 GPTQ + residual Hadamard", the best 4-bit row of
-results/deploy_table.csv for the 187M models), reorganized for memory: build() keeps an fp32 copy of
-the model, a dequantized fp32 copy and float64 Hessians (> 20 GB at 1.5B). Here:
-  1. rotate the residual stream online (Q = signed Hadamard; norms folded into in_proj / fc1), and keep
-     the rotated weights in bf16, one layer at a time;
-  2. one calibration pass over the rotated model collects every Linear's input Gram matrix in fp32 on
-     the GPU (24 layers x 4 Linears: 4 GB);
-  3. GPTQ (quant.gptq_codes: MLX's g64 grid with bf16 scales, so the kernels run GPTQ's exact weights)
-     layer by layer, freeing each Hessian after use.
-Calibration text: the 1.5B model's own samples (data/draft_head, scripts/gen_draft_data.py: training
-shards only), not WikiText, so WikiText test and eval/prompts.py stay untouched for evaluation.
-The embedding (tied lm_head) stays bf16: the gather reads one row per token, and the lm_head is read
-through mamba3/certified.py (exact argmax from a quantized copy).
+Method of mamba3/quant.py build() ("W4 GPTQ + residual Hadamard"), reorganized for memory (build() keeps
+fp32 and dequantized fp32 model copies plus float64 Hessians):
+  1. rotate residual stream online (Q = signed Hadamard; norms folded into in_proj / fc1), keeping rotated
+     weights in bf16, one layer at a time;
+  2. one calibration pass over rotated model collects every Linear's input Gram matrix (fp32, on GPU);
+  3. GPTQ (quant.gptq_codes: MLX's g64 grid with bf16 scales, so kernels run GPTQ's exact weights) layer by
+     layer, freeing each Hessian after use.
+Calibration text: the 1.5B model's own samples (--cal-data, from scripts/gen_draft_data.py; training shards
+only), not WikiText, so WikiText test and eval/prompts.py stay untouched for evaluation.
+Embedding (tied lm_head) stays bf16: gather reads one row per token, and lm_head is read through
+mamba3/certified.py (exact argmax from a quantized copy).
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ import numpy as np
 from mamba3 import model as M
 from mamba3 import quant as Q
 
-PREC_CAL = M.NATIVE_BF16          # op-by-op (the quant hooks need it), bf16 matmuls
+PREC_CAL = M.NATIVE_BF16          # op-by-op (quant hooks need it), bf16 matmuls
 
 
 def rotate_bf16(cfg, p: dict, Qn: np.ndarray) -> None:
@@ -81,8 +79,8 @@ def main():
     mx.set_cache_limit(1 << 30)
 
     cfg, p = M.load_model(f"weights/{args.model}-mlx", prec=M.NATIVE_BF16)
-    # calibration rows: the self-sampled data without its last shard (held out when the published
-    # weights/siso-1.5b-w4 was built; kept so the build reproduces). No WikiText, no eval/prompts.py.
+    # self-sampled data minus last shard (held out when published weights/siso-1.5b-w4 was built; kept so
+    # build reproduces)
     shards = sorted(Path(args.cal_data).glob("ids_*.npy"), key=lambda f: int(f.stem.split("_")[1]))
     cal = np.concatenate([np.load(f) for f in shards[:-1]])[:args.cal_rows, :-1]
     print(f"calibration: {cal.shape[0]} rows x {cal.shape[1]} tokens", flush=True)

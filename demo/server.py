@@ -1,4 +1,4 @@
-"""A small local web server for the demo (standard library only).
+"""Local web server for the demo (stdlib only).
 
     GET  /                  the page (demo/static/index.html)
     GET  /api/info          examples, sample documents, model facts
@@ -6,10 +6,10 @@
     POST /api/document      {name, text} -> both sides read it in chunks (NDJSON: one "document" event)
     POST /api/stop          cancel what is running
 
-MLX GPU streams belong to the thread that made them, so one GPU thread (GpuWorker) owns the models
-and runs jobs one at a time; request threads only relay its events to the browser (which also keeps
-network writes out of the timed loops). The page shows the optimized run on the naive run's clock,
-so the two appear side by side at their real, separately measured speeds.
+MLX GPU streams belong to the thread that made them, so one GPU thread (GpuWorker) owns the models and
+runs jobs one at a time; request threads only relay its events to the browser (also keeps network writes out
+of timed loops). Page plays optimized run on naive run's clock, so both appear side by side at their real,
+separately measured speeds.
 """
 
 from __future__ import annotations
@@ -32,8 +32,8 @@ MAX_NEW_TOKENS = 1000
 
 
 def strong_baseline_ratio() -> float | None:
-    """How much faster the bf16 fused-kernel greedy baseline decodes than the naive side (siso-1.5b,
-    mean over eval/naive_baseline.py's prompt sets); the page divides its speedup by it."""
+    """Decode speedup of bf16 fused-kernel greedy baseline over naive side (siso-1.5b, mean over
+    eval/naive_baseline.py prompt sets); page divides its speedup by it."""
     f = HERE.parent / "results/1.5b/naive_baseline/naive_baseline.json"
     try:
         r = [x["ratio"] for x in json.loads(f.read_text())["rows"] if x["model"] == "siso-1.5b" and x["phase"] == "decode"]
@@ -42,8 +42,8 @@ def strong_baseline_ratio() -> float | None:
         return None
 
 
-LOOP_STOP = 12               # stop_loops: end the output at the first 12-token span it already contains
-QUESTIONS = [                # answer mode: the page sends "Question: ...\nAnswer:"
+LOOP_STOP = 12               # stop_loops: end output at first 12-token span it already contains
+QUESTIONS = [                # answer mode: page sends "Question: ...\nAnswer:"
     "Why is the sky blue?",
     "Explain quantum computing simply.",
     "What causes earthquakes?",
@@ -88,14 +88,12 @@ def sample_documents() -> list[dict]:
     return out
 
 
-# -- the GPU thread -------------------------------------------------------------------------------------
-
 class Busy(Exception):
     pass
 
 
 class GpuWorker:
-    """Owns the Engine; runs one job at a time. A job is fn(engine, emit) and emits event dicts."""
+    """Owns the Engine; runs one job at a time. Job is fn(engine, emit), emits event dicts."""
 
     def __init__(self, log=print):
         self.jobs: queue.Queue = queue.Queue()
@@ -119,7 +117,7 @@ class GpuWorker:
                 fn(self.engine, out.put)
             except Cancelled:
                 out.put({"type": "cancelled"})
-            except Exception as e:          # noqa: BLE001  (shown on the page)
+            except Exception as e:          # noqa: BLE001  (shown on page)
                 out.put({"type": "error", "message": f"{type(e).__name__}: {e}"})
             finally:
                 out.put(None)
@@ -130,7 +128,7 @@ class GpuWorker:
             raise self.error
 
     def run(self, fn):
-        """Yield the events of job fn. Raises Busy if another job is running."""
+        """Yield events of job fn. Raises Busy if another job is running."""
         if not self.busy.acquire(blocking=False):
             raise Busy
         try:
@@ -143,10 +141,8 @@ class GpuWorker:
             self.busy.release()
 
 
-# -- jobs (run on the GPU thread) ----------------------------------------------------------------------
-
 class TextStream:
-    """Turns a growing token list into text deltas; holds back an unfinished multi-byte character."""
+    """Growing token list -> text deltas; holds back unfinished multi-byte character."""
 
     def __init__(self, engine: Engine):
         self.engine, self.ids, self.sent = engine, [], ""
@@ -154,7 +150,7 @@ class TextStream:
     def add(self, ids) -> str:
         self.ids += ids
         text = self.engine.decode(self.ids)
-        if text.endswith("\ufffd"):           # U+FFFD: a multi-byte character not finished yet
+        if text.endswith("\ufffd"):           # U+FFFD: multi-byte character not finished yet
             return ""
         delta, self.sent = text[len(self.sent):], text
         return delta
@@ -199,7 +195,7 @@ def document_job(name, text):
 
 
 def quality(engine: Engine, ids, outputs: dict, doc) -> dict:
-    """How the naive fp32 model scores each output, and how long the two outputs agree."""
+    """Naive fp32 model's score of each output, and how long the two outputs agree."""
     cache = None if doc is None else doc.naive_cache
     out = {}
     for s, o in outputs.items():
@@ -216,13 +212,11 @@ def doc_info(doc) -> dict:
             "checkpoint_s": doc.checkpoint_s, "checkpoint_mb": len(doc.checkpoint) / 1e6, "state_mb": doc.state_bytes / 1e6}
 
 
-# -- HTTP ----------------------------------------------------------------------------------------------
-
 def make_handler(worker: GpuWorker):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, *args):          # keep the terminal quiet
+        def log_message(self, *args):          # quiet terminal
             pass
 
         def _body(self) -> dict:
@@ -238,7 +232,7 @@ def make_handler(worker: GpuWorker):
             self.wfile.write(data)
 
         def _stream(self, job):
-            """Run a job on the GPU thread and relay its events as NDJSON."""
+            """Run job on GPU thread; relay its events as NDJSON."""
             events = worker.run(job)
             try:
                 first = next(events)
@@ -256,8 +250,8 @@ def make_handler(worker: GpuWorker):
                     self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
             except (BrokenPipeError, ConnectionResetError):
-                worker.engine.cancel.set()      # the page went away: stop the run
-                for _ in events:                # let the job finish before the next one starts
+                worker.engine.cancel.set()      # page went away: stop run
+                for _ in events:                # let job finish before next one starts
                     pass
 
         def do_GET(self):

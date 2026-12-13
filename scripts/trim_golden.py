@@ -1,11 +1,10 @@
-"""Write decode_trimmed.npz from decode.npz: what the tests use.
+"""Write decode_trimmed.npz (what the tests use) from decode.npz.
 
 Usage: python scripts/trim_golden.py [golden_dir]
 
-decode_mode "step" (SISO): drop the step states except at steps KEEP_STEPS (listed in kept_steps).
-decode_mode "prefill_snapshots" (MIMO): decode.npz already holds only the saved steps (save_steps);
-step_logits is identical to parallel_logits by construction (asserted) and is dropped; kept_steps =
-save_steps.
+decode_mode "step" (SISO): keep step states only at KEEP_STEPS (listed in kept_steps).
+decode_mode "prefill_snapshots" (MIMO): decode.npz already holds only saved steps (save_steps); step_logits
+equals parallel_logits by construction (asserted) and is dropped; kept_steps = save_steps.
 """
 import sys
 from pathlib import Path

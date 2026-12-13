@@ -1,22 +1,19 @@
-"""Calibration data written by the 1.5B model itself.
+"""Calibration data sampled from the 1.5B model itself.
 
     python -m scripts.gen_draft_data --tokens 1500000 --out data/draft_head/siso-1.5b
 
-Used by scripts/build_w4.py (GPTQ calibration: the token ids) and mamba3/certified.py (the principal
-directions of the final hidden states: the features). The output directory, data/draft_head, is named
-after its first use: training data for a recurrent draft head (removed in commit 2c12f33: it did not
-beat the 187M draft).
+Used by scripts/build_w4.py (GPTQ calibration: token ids) and mamba3/certified.py (principal directions of
+final hidden states: features). Output directory name is historical.
 
-No dataset is read, so WikiText and eval/prompts.py stay untouched for evaluation. Every row starts
-from the start-of-text token alone and is sampled from the 1.5B model, so the text follows whatever
-mix the model was pretrained on. Half the rows are sampled the whole way (temperature 0.7 or 1.0);
-the other half sample a short random prefix (8-96 tokens) and then decode greedily, because the demo
-decodes greedily and greedy text behaves differently (it is more predictable and it loops).
+No dataset is read, so WikiText and eval/prompts.py stay untouched for evaluation. Every row starts from BOS
+alone and is sampled from the 1.5B model. Half the rows are sampled throughout (temperature 0.7 or 1.0); the
+other half sample a short random prefix (8-96 tokens) then decode greedily, since the demo decodes greedily
+and greedy text behaves differently (more predictable, loops).
 
-Per row we store the token ids and the 1.5B model's final hidden state (the lm_head input, bf16) at
-every position: h[t] is computed after reading ids[t] and its logits predict ids[t + 1].
+Per row: token ids and the model's final hidden state (lm_head input, bf16) at every position; h[t] is
+computed after reading ids[t] and its logits predict ids[t + 1].
 
-Output, per shard s (written as it goes, so an interrupted run keeps its finished shards):
+Output per shard s (written as it goes, so an interrupted run keeps finished shards):
   ids_s.npy   int32  (rows, L + 1)     ids[:, 0] is BOS
   feat_s.npy  uint16 (rows, L, D)      bf16 bits of h (numpy has no bf16)
   meta_s.json temperatures and greedy switch points per row
@@ -39,7 +36,7 @@ PREC = M.NATIVE_BF16_K
 
 
 def gen_shard(cfg, p, step, batch: int, length: int, rng: np.random.Generator, chunk: int = 64):
-    """One batch of rows. Returns ids (B, L + 1) int32, feats (B, L, D) uint16, meta dict."""
+    """One batch of rows -> ids (B, L + 1) int32, feats (B, L, D) uint16, meta dict."""
     greedy_row = np.arange(batch) % 2 == 1
     temp = np.where(rng.random(batch) < 0.5, 0.7, 1.0).astype(np.float32)
     switch = np.where(greedy_row, rng.integers(8, 97, batch), length + 1)   # greedy from this step on
@@ -117,7 +114,7 @@ def main():
         np.save(out / f"ids_{s}.npy", ids)
         np.save(out / f"feat_{s}.npy", feats)
         meta.update(model=args.model, seed=args.seed, shard=s, prec=PREC.name)
-        (out / f"meta_{s}.json").write_text(json.dumps(meta))     # written last: marks the shard done
+        (out / f"meta_{s}.json").write_text(json.dumps(meta))     # written last: marks shard done
         dt = time.perf_counter() - t0
         done = (s + 1) * args.batch * args.length
         print(f"shard {s + 1}/{n_shards}: {args.batch * args.length / dt:.0f} tok/s, "
