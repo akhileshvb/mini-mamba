@@ -8,6 +8,8 @@ kernels, low-bit weights, speculative decoding and compressed recurrent states.
 A TinyML course project at MIT (Fall 2026) by Tanmay Patel, Akhilesh Balasingam, Aayush Kumar, Minyoung
 Hwang and Dishay Mehta.
 
+DEMO video is here: [demo](https://youtu.be/ynU3OGae12g).
+
 ## Results
 
 All numbers are batch 1 on an M4 Pro (24 GB), from the files in [`results/`](results/). "bf16" is our own
