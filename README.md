@@ -23,9 +23,7 @@ port with its fused kernels, the strong baseline; "fp32" is the checkpoint run w
 
 Speculative decoding here is exact: the output is the target model's greedy output (bit-exact in fp32;
 in bf16 it can differ only at near-tied logits). Details: [Fast 1.5B decoding](#fast-15b-decoding),
-[Speedups against both baselines](#speedups-against-both-baselines), [`docs/kernels.md`](docs/kernels.md)
-(Metal kernels), [`docs/mamba3_math.md`](docs/mamba3_math.md) (the model's math, with line citations into
-the upstream code).
+[Speedups against both baselines](#speedups-against-both-baselines).
 
 ## Quick start
 
@@ -87,8 +85,8 @@ machine load: close other apps before running speed experiments.
 | [`demo/`](demo/) | live side-by-side demo |
 | [`tests/`](tests/) | tests against the CUDA golden outputs, PyTorch reference and op-by-op path |
 | [`results/`](results/) | every measured number (json/csv) and plot |
-| [`docs/`](docs/) | the model's math, the kernel write-up, the poster |
-| [`third_party/mamba_ref/`](third_party/mamba_ref/) | verbatim upstream `mamba_ssm` files, read-only, cited by the docs |
+| [`docs/poster/`](docs/poster/) | the poster and its template |
+| [`third_party/mamba_ref/`](third_party/mamba_ref/) | verbatim upstream `mamba_ssm` files, read-only, cited by `file:line` in code comments |
 
 `mamba3/`:
 

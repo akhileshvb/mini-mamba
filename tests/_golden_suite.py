@@ -57,9 +57,8 @@ each other. That gives four tiers:
                a full forward).
              - our own prefill / 64 free-running steps: the decode angle state is an undamped
                integrator. CUDA rounds in_proj's dd_dt/angles to bf16, and that per-token error
-               is correlated across tokens, so the raw angle error grows ~linearly in t (see
-               docs/mamba3_math.md §2). A fixed tolerance on the raw angle would only encode the
-               file's horizon. So we compare what each step computes:
+               is correlated across tokens, so the raw angle error grows ~linearly in t. A fixed
+               tolerance on the raw angle would only encode the file's horizon. So we compare what each step computes:
                  * angle increment θ_t - θ_{t-1}       <= EPS_REL (a current-token activation)
                  * k de-rotated by its own angle state <= EPS_REL (= B_norm(B) + B_bias)
                  * v (= x of the current token)        <= EPS_REL

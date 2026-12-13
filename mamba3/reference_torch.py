@@ -8,7 +8,7 @@ for every position, including the prompt. No fused kernels, no chunking, no CUDA
 Everything runs in `dtype` (default fp32). The bf16 checkpoint weights are upcast once
 at load time.
 
-See docs/mamba3_math.md for the equations. Section numbers (§) in comments refer to it.
+Section numbers (§) in comments label the same steps as in mamba3/model.py.
 
 Conventions that differ from the CUDA reference, on purpose:
   * The angle state is never wrapped mod 2π. The CUDA decode kernel does not wrap either;

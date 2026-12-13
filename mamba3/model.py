@@ -1,5 +1,7 @@
 """Mamba-3 (SISO and MIMO) in MLX. Mirrors mamba3/reference_torch.py: same function names, params
-keyed by the checkpoint keys, same `record` names; § numbers refer to docs/mamba3_math.md.
+keyed by the checkpoint keys, same `record` names. §1-§7 label the steps of
+mixer_step (in_proj, per-head scalars, B/C norm, angles, state update, readout, out_proj); §8 is the
+block's residual add + norm.
 
 SISO is the R = 1 case (no mimo_x/z/o params = ones, as CUDA's step() uses). The cache is
 functional (every call returns a new tuple of LayerState). Prefill: `forward_loop` (step by step)
@@ -42,7 +44,7 @@ class Precision:
                    angle cumsum is also carried wrapped per chunk, as CUDA's angle_dt kernel does.
 
     Emulation flags (exact bf16 rounding where the CUDA reference rounds; compute stays fp32).
-    They mirror the CUDA reference (docs/mamba3_math.md §1-§8):
+    They mirror the CUDA reference (§1-§8):
       act:       outputs CUDA materializes in bf16: every Linear output (in_proj -> all 8 slices,
                  out_proj, fc1, fc2, lm_head), every RMSNorm output (block norms, norm_f,
                  B_norm, C_norm), the gated mixer output y, and the MLP's silu(gate) and product.
@@ -668,7 +670,7 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
                   scan: dict | None = None) -> tuple[mx.array, LayerState]:
     """The mixer over a whole sequence u: (B, L, d_model), starting from state `st`.
 
-    Same math as L calls of mixer_step(phase="prefill"), reorganized (docs/mamba3_math.md §5).
+    Same math as L calls of mixer_step(phase="prefill"), reorganized (§5).
     The term β_{t+1} Σ_r x_{t,r}⊗k_{t,r} that token t+1 adds is α_{t+1}·(1-trap_{t+1})dt_{t+1}
     times that sum, so fold it into step t:
 
