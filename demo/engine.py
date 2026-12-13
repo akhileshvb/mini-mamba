@@ -78,7 +78,6 @@ class Engine:
         pieces = self.tok.convert_ids_to_tokens(list(range(len(self.tok))))
         self.newline_ids = tuple(i for i, t in enumerate(pieces) if t and "\u010a" in t)   # byte-level BPE "\n"
         self.cancel = threading.Event()
-        self.lock = threading.Lock()
         self.documents: dict[str, Document] = {}
         log("compiling ...")
         self.warm_ids = self.encode("Warm up the compiled shapes.")
@@ -136,7 +135,7 @@ class Engine:
         """Read the prompt, then greedy decoding. on_tokens(list of ids). Returns stats. loop_stop: as
         in HybridSpecDecoder.generate."""
         t0 = time.perf_counter()
-        tok, cache, read_s, n = self.naive_read(prompt, cache, on_progress)
+        tok, cache, read_s, _ = self.naive_read(prompt, cache, on_progress)
         self._check()
         t1, out = time.perf_counter(), []
         guard = LoopGuard(loop_stop) if loop_stop else None

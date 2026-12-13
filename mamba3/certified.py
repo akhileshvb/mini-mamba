@@ -29,8 +29,6 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-from mamba3 import model as M
-
 F32 = mx.float32
 
 

@@ -108,10 +108,10 @@ def main_contrib(args):
     write_csv(args.out / "rank_contrib.csv", rows)
     write_csv(args.out / "rank_contrib_layer.csv", layer_rows)
     write_json(args.out / "rank_contrib.json", {"summary": summary, "layer_rows": layer_rows})
-    plot_contrib(cfg, norm, rel, kl_h, layer_rows, args.out / "rank_contrib.png")
+    plot_contrib(norm, rel, kl_h, layer_rows, args.out / "rank_contrib.png")
 
 
-def plot_contrib(cfg, norm, rel, kl_h, layer_rows, path: Path):
+def plot_contrib(norm, rel, kl_h, layer_rows, path: Path):
     from matplotlib.colors import LogNorm
     L, H, R = norm.shape
     fig, axes = plt().subplots(3, 1, figsize=(13, 11), facecolor=SURFACE,

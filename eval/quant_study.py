@@ -686,8 +686,8 @@ def main_deploy_save(args):
             mx.clear_cache()
     write_json(args.out / "deploy_save.json", {"meta": {"precision": "native_bf16, real mx.quantized_matmul",
                                                         "build": "lean (fp32 Hessians)" if args.lean else "as deploy_pipeline",
-                                                            "decode": "compiled, median of 3 runs of 256 tokens",
-                                                            "ppl": "WikiText-103 test, all 2048 windows"}, "rows": rows})
+                                                        "decode": "compiled, median of 3 runs of 256 tokens",
+                                                        "ppl": "WikiText-103 test, all 2048 windows"}, "rows": rows})
     write_csv(args.out / "deploy_save.csv", rows)
 
 
@@ -696,7 +696,7 @@ def main_deploy_zeroshot(args):
     from eval.quality import TASKS, make_lm
     for model in MODELS:
         cfg, models = pipeline_models(args.out, model)
-        for name, bits, xr, fake, real in models:
+        for name, bits, _, fake, real in models:
             del fake
             t0 = time.time()
             lm = make_lm(model, "native_bf16", params=(cfg, real))

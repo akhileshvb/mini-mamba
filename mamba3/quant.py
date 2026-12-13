@@ -203,16 +203,6 @@ def calib_absmax(cfg, p, calib, slices, prec=QUANT_PREC) -> dict:
     return {k: float(v) for k, v in amax.items()}
 
 
-def calib_absmax_recorded(cfg, p, calib, slices, prec=QUANT_PREC) -> dict:
-    """The original implementation (records in_proj.out0), kept to check calib_absmax against."""
-    rec = {}
-    M.forward_chunked(cfg, p, mx.array(calib), prec=prec, record=rec, logits=False)
-    bounds = np.cumsum([0] + cfg.split_sizes)
-    idx = {n: i for i, n in enumerate(SLICES)}
-    return {(i, s): float(mx.abs(rec[f"backbone.layers.{i}.mixer.in_proj.out0"][..., int(bounds[idx[s]]):int(bounds[idx[s] + 1])]).max())
-            for i in range(cfg.n_layer) for s in slices}
-
-
 def g64(w: mx.array, bits: int) -> mx.array:
     return mx.dequantize(*mx.quantize(w, group_size=GROUP, bits=bits), group_size=GROUP, bits=bits)
 
@@ -672,8 +662,6 @@ def rtn_codes_rows(W: mx.array, bits: int, rows: int = 8192, dequantize: bool = 
 def save_deploy(real: dict, cfg_json: Path, dst: Path, meta: dict) -> None:
     """Write a build() "real" model: model.safetensors (each QWeight as <key>.wq / .scales / .biases),
     deploy.json (meta + each QWeight's group size, bits, shape), and the source config.json."""
-    import json
-    import shutil
     dst.mkdir(parents=True, exist_ok=True)
     arrays, qmeta = {}, {}
     for k, v in real.items():
@@ -692,7 +680,6 @@ def save_deploy(real: dict, cfg_json: Path, dst: Path, meta: dict) -> None:
 
 def load_deploy(src: Path):
     """(Config, params) of a save_deploy directory, dtypes as saved, lm_head tied to the embedding."""
-    import json
     src = Path(src)
     qmeta = json.loads((src / "deploy.json").read_text())["qweights"]
     arrays = mx.load(str(src / "model.safetensors"))

@@ -33,8 +33,8 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-from eval.common import BOS, tokenizer, windows, write_csv, write_json
-from eval.state_decay import model_gain, spearman
+from eval.common import BOS, spearman, tokenizer, windows, write_csv, write_json
+from eval.state_decay import model_gain
 from mamba3 import model as M
 from mamba3 import statecodec as SC
 

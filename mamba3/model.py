@@ -629,8 +629,8 @@ def _same_token_qk(q: mx.array, k: mx.array) -> mx.array:
     """Per-token R x R dot products q_r·k_r'. q, k: (..., R, N) -> (..., R, R).
 
     R > 1: a batched matmul (the broadcast product would materialize (..., R, R, N), 0.8 GB for
-    MIMO at 4096 tokens). R = 1: the elementwise sum, no larger than q, and the same operations as
-    the SISO code before MIMO (matmul accumulates in a different order, ~1e-7 relative)."""
+    MIMO at 4096 tokens). R = 1: the elementwise sum, no larger than q (a matmul would accumulate in
+    a different order, ~1e-7 relative)."""
     if q.shape[-2] == 1:
         return mx.sum(q * k, axis=-1)[..., None]
     return q @ k.swapaxes(-1, -2)
@@ -784,7 +784,7 @@ def mixer_chunked(cfg: Config, p: dict, prefix: str, u: mx.array, st: LayerState
     heads_first = lambda t: t.transpose(0, 3, 1, 2, 4)                # (B, L, R, H, ·) -> (B, H, L, R, ·)  # noqa: E731
     x_r = heads_first(up(x, xp, 2))                                     # (B, H, L, R, P)
     # Same-token term: the R x R operator D·I + γ_t q_t k_tᵀ applied to x_t (q·k is rotation-invariant).
-    # Written so that R = 1 is the scalar (D + γ_t q_t·k_t) x_t, the same operations as before MIMO.
+    # Written so that R = 1 is exactly the scalar (D + γ_t q_t·k_t) x_t.
     qk_same = _same_token_qk(heads_first(q), heads_first(k))           # (B, H, L, R, R)
     same_op = w("D")[None, :, None, None, None] * mx.eye(R) + gamma[..., None, None] * qk_same
     y_same = same_op @ x_r                                              # (B, H, L, R, P)

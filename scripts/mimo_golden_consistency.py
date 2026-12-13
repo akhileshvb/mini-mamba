@@ -2,7 +2,7 @@
 
 Usage: python scripts/mimo_golden_consistency.py
 
-The MIMO golden "decode" states are separate CUDA prefills of lengths 32, 33, 34, 48, 96. Two checks:
+The MIMO golden "decode" states are separate CUDA prefills of lengths 32, 33, 34, 48, 96. Three checks:
 
 1. One step() from a golden state vs the next golden state, from length 32 (on all_ids[32]) and
    from length 33 (on all_ids[33]). Both are one token of the same math, so their errors should be

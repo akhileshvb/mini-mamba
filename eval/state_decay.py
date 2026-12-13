@@ -1,7 +1,7 @@
 """Decay-aware precision for the recurrent ssm state.
 
-    python -m eval.state_decay sens    # per head: decay statistic vs KL when only that head is quantized
-    python -m eval.state_decay alloc   # bits per head from the decay statistic vs uniform bits vs shuffled
+    python -m eval.state_decay sens        # per head: decay statistic vs KL when only that head is quantized
+    python -m eval.state_decay alloc       # bits per head from the decay statistic vs uniform bits vs shuffled
     python -m eval.state_decay kernel      # the real quantized-state kernel (mamba3/qstate.py) on WikiText
     python -m eval.state_decay throughput  # decode ms/step vs batch: fused / split fp32 state vs int8 / int8+int4
     python -m eval.state_decay stability   # is the per-head decay statistic a property of the model or the text?
@@ -27,13 +27,16 @@ Average bits = mean of b_h over heads (every head's state has the same P x N siz
 from __future__ import annotations
 
 import argparse
+import glob
+import os
 import time
 from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
 
-from eval.common import kl_dnll_per_position, train_windows, windows, write_csv, write_json
+from eval.common import (BOS, kl_dnll_per_position, spearman, tokenizer, train_windows, wikitext_ids, windows, write_csv,
+                         write_json)
 from eval.quant_study import decode_hidden
 from mamba3 import model as M
 from mamba3.quant import QUANT_PREC, ssm_fq
@@ -89,11 +92,6 @@ def one_head_fq(bits: int, head: int, H: int):
     rtn = ssm_fq(bits)
     mask = (mx.arange(H) == head).reshape(1, H, 1, 1)
     return lambda x: mx.where(mask, rtn(x), x)
-
-
-def spearman(a, b) -> float:
-    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
-    return float(np.corrcoef(ra, rb)[0, 1])
 
 
 def bits_fq(bits: np.ndarray, stochastic: bool = False, seed: int = 0, group: str = "head"):
@@ -284,7 +282,6 @@ def main_kernel(args):
             for name, bits in kernel_configs(gain, np.random.default_rng(0)):
                 t0 = time.time()
                 kl, d = kl_dnll_per_position(p, fh0, decode(cfg, Q.attach(p, cfg, bits), True), ev, chunk=128)
-                lay = Q.make_layout(bits[0], cfg.headdim, cfg.d_state)
                 r = {"model": model, "config": name, "rounding": "stochastic" if sto else "rtn",
                      "avg_bits": float(bits.mean()), "kl": float(kl.mean()), "dnll": float(d.mean()),
                      "state_mb_per_seq": sum(Q.make_layout(b, cfg.headdim, cfg.d_state).bytes_per_seq for b in bits) / 1e6,
@@ -335,14 +332,12 @@ def main_throughput(args):
             mx.clear_cache()
         write_json(args.out / f"state_decay_throughput{args.suffix}.json",
                    {"meta": {"decode": "compiled, pipelined, native bf16 + kernels, 128-token random prompt",
-                             "load_avg_at_end": list(__import__("os").getloadavg())}, "rows": rows})
+                             "load_avg_at_end": list(os.getloadavg())}, "rows": rows})
         write_csv(args.out / f"state_decay_throughput{args.suffix}.csv", rows)
 
 
 def stability_corpora(n: int, L: int) -> dict[str, list[np.ndarray]]:
     """Token windows (no BOS) from WikiText test and from text unlike the WikiText-train calibration."""
-    import glob
-    from eval.common import tokenizer, wikitext_ids
     rng, tok, wt = np.random.default_rng(0), tokenizer(), wikitext_ids()
     files = sorted(glob.glob(str(Path(np.__file__).parent / "linalg" / "*.py"))) + sorted(glob.glob(str(Path(np.__file__).parent / "lib" / "*.py")))
     code = np.array(tok("".join(open(f).read() for f in files), add_special_tokens=False).input_ids)
@@ -357,7 +352,6 @@ def stability_corpora(n: int, L: int) -> dict[str, list[np.ndarray]]:
 def main_stability(args):
     """Per-head mean gain g on each corpus vs the WikiText-train calibration: rank correlation, overlap of the
     int4 set (fastest 40%), and the largest g among the calibration's int4 heads (what int4 must tolerate)."""
-    from eval.common import BOS
     corpora = stability_corpora(args.windows, args.len)
     rows, per_head = [], {}
     for model in args.models:

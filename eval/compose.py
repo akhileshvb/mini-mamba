@@ -241,9 +241,8 @@ def quality(cfg, p, model: str, scen: str, docs: np.ndarray, unseen: np.ndarray,
             for b in range(NB):
                 blobs = [C.pack(one(s, b), gain, theta=theta) for s in warm]
                 nbytes += sum(len(x) for x in blobs)
-                caches.append(chain(cfg, p, tuple(M.LayerState(*(a[b:b + 1] for a in st.arrays())) for st in cG), [C.unpack(x) for x in blobs]))
-            cat = tuple(M.LayerState(*(mx.concatenate([c[i].arrays()[j] for c in caches]) for j in range(4))) for i in range(cfg.n_layer))
-            score(f"warm segment, stored with the codec (theta={theta:g})", cat, mb_per_document=nbytes / NB / ND / 1e6)
+                caches.append(chain(cfg, p, _rows(cG, b, b + 1), [C.unpack(x) for x in blobs]))
+            score(f"warm segment, stored with the codec (theta={theta:g})", _cat(caches), mb_per_document=nbytes / NB / ND / 1e6)
     gap = none["recall_nll_earlier"] - t["recall_nll_earlier"]
     print(f"[{model} / {scen}] preamble {PREAMBLE} + {ND} documents x {LD} tokens, {NB} contexts")
     for r in rows:

@@ -26,7 +26,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-from mamba3.config import Config  # noqa: F401  (re-exported for callers)
+from mamba3.config import Config
 
 
 def load_model(weights_dir: str | Path, dtype: torch.dtype = torch.float32):

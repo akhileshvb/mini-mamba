@@ -162,14 +162,14 @@ _MULTI_SRC = """
     }
 """
 
-# v2: the same arithmetic as _MULTI_SRC, reorganized. In a Mamba-3 layer only the state recurrence is
+# _MULTI_PAR_SRC: the same arithmetic as _MULTI_SRC, reorganized. In a Mamba-3 layer only the state recurrence is
 # sequential; the per-token coefficients (dt, alpha, beta, gamma), the angle increments, the B/C norm,
 # bias and rotation are token-parallel (the cumulative angle is a prefix sum of T additions). So the
 # threadgroup's simdgroups first compute them for all T tokens in parallel (token t on simdgroup t % TGY)
 # into threadgroup memory, one simdgroup carries the angle sum in the original order, and the serial
 # loop then only updates the state and reads out: no trig and no barrier per token. Every value is
 # computed by the same expression on the same inputs as in _MULTI_SRC, so the result is bit-identical.
-_MULTI_SRC_V2 = """
+_MULTI_PAR_SRC = """
     const uint lane = thread_index_in_simdgroup;
     const uint p = thread_position_in_grid.y;
     const uint bh = thread_position_in_grid.z;
@@ -332,8 +332,8 @@ _MULTI_SRC_V2 = """
 """
 
 _kernel = None
-_kernel_v2 = None
-V2 = True             # use _MULTI_SRC_V2 when its threadgroup memory fits
+_kernel_par = None
+PARALLEL_PREP = True  # use _MULTI_PAR_SRC when its threadgroup memory fits
 
 
 def _get_kernel():
@@ -348,16 +348,16 @@ def _get_kernel():
     return _kernel
 
 
-def _get_kernel_v2():
-    global _kernel_v2
-    if _kernel_v2 is None:
-        _kernel_v2 = mx.fast.metal_kernel(
-            name="mamba3_mixer_multistep_v2",
+def _get_kernel_par():
+    global _kernel_par
+    if _kernel_par is None:
+        _kernel_par = mx.fast.metal_kernel(
+            name="mamba3_mixer_multistep_par",
             input_names=["zxbc", "xin", "angle_in", "ssm_in", "k_in", "v_in", "bn_w", "cn_w", "b_bias", "c_bias",
                          "dt_bias", "Dp", "mimo_x", "mimo_z", "mimo_o", "consts"],
             output_names=["y_out", "ssm_out", "angle_out", "k_out", "v_out"],
-            header=K._HEADER, source=_MULTI_SRC_V2)
-    return _kernel_v2
+            header=K._HEADER, source=_MULTI_PAR_SRC)
+    return _kernel_par
 
 
 def eligible(cfg, p: dict, prefix: str, prec) -> bool:
@@ -371,16 +371,14 @@ def mixer_core(cfg, p: dict, prefix: str, zxbc: mx.array, st: M.LayerState, prec
     H, P, N, R, S = cfg.nheads, cfg.headdim, cfg.d_state, cfg.mimo_rank, cfg.num_rope_angles
     w = lambda name: p[f"{prefix}.{name}"]  # noqa: E731
     sizes = cfg.split_sizes
-    off = [0]
-    for s in sizes[:-1]:
-        off.append(off[-1] + s)
+    off = K._split_offsets(cfg)
     xrot = p.get(f"{prefix}.x_rot")
     if xrot is not None:
         xin = zxbc[..., off[1]:off[2]].reshape(Bsz, T, H, P).astype(mx.float32) @ xrot.T
     else:
         xin = K._ones_cache.setdefault("dummy", mx.zeros((1,), mx.float32))
     tg_bytes = 4 * (T * (2 * R + 1) * N + 3 * T)
-    kern = _get_kernel_v2() if (V2 and tg_bytes <= 28 * 1024) else _get_kernel()
+    kern = _get_kernel_par() if (PARALLEL_PREP and tg_bytes <= 28 * 1024) else _get_kernel()
     y, ssm, angle, k, v = kern(
         inputs=[zxbc, xin, st.angle, st.ssm, st.k, st.v, *(w(n).astype(mx.float32) for n in (
                 "B_norm.weight", "C_norm.weight", "B_bias", "C_bias", "dt_bias", "D")),

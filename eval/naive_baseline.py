@@ -38,7 +38,7 @@ FAST, NAIVE = M.NATIVE_BF16_K, M.FP32
 N_NEW = 128
 PREFILL_L = (512, 2048, 8192)
 PIECE = 2048                       # the fp32 op-by-op prefill reads long inputs in pieces (memory)
-SPEC_DIRS = {"siso-1.5b": "results/1.5b/fast_v4", "mimo-1.5b": "results/1.5b/fast_v4_mimo"}
+SPEC_DIRS = {"siso-1.5b": "results/1.5b/fast", "mimo-1.5b": "results/1.5b/fast_mimo"}
 
 
 def naive_decode(cfg, p, prompt: np.ndarray, n_new: int) -> float:

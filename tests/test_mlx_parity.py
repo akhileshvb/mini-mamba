@@ -25,8 +25,6 @@ same rule is applied to max-abs differences. Typical eps is 1e-7..3e-5 relRMS (l
 late in decode, where fp32 resolution of the ~200 rad unwrapped angle dominates).
 """
 
-from pathlib import Path
-
 import mlx.core as mx
 import numpy as np
 import pytest
@@ -38,9 +36,8 @@ from mamba3 import reference_torch as R
 from tests._checks import angle_rms, check, info, max_abs, rel_rms
 from tests import _golden_suite as _suite
 from tests._golden_suite import *  # noqa: F401,F403  (A: golden fixtures + tests)
-from tests._golden_suite import N_PROMPT, N_STEPS, STATE_FIELDS, TorchBackend, spec_fixture, state_errors
-
-ROOT = Path(__file__).resolve().parent.parent
+from tests._golden_suite import (N_PROMPT, N_STEPS, STATE_FIELDS, TorchBackend, golden_states, key, spec_fixture,
+                                 state_errors)
 
 spec = spec_fixture(mlx=True)
 
@@ -132,8 +129,8 @@ def backend(mlx_model):
 # The suite's end-to-end logit checks compare against EPS = distance between the two CUDA bf16
 # paths. A bf16-emulating implementation is a third such path (see test_E02), so its distance to
 # golden sits AT that floor by construction and exceeds it on some metrics. Kept visible as
-# non-strict xfails rather than loosened. (New wrapper functions, so the shared suite functions
-# used by test_reference_golden.py stay unmarked.)
+# non-strict xfails rather than loosened. (Wrappers, so the shared suite functions used by
+# test_reference_golden.py stay unmarked.)
 _BF16_AT_FLOOR = ("bf16 emulation is a third CUDA-like path: expected ~1x EPS, not <= EPS "
                   "(tests/test_mlx_parity.py::test_E02)")
 
@@ -477,7 +474,6 @@ def test_E01_bf16_beats_fp32_where_inputs_are_bit_identical(mlx_model, torch_bac
     ours = MLXBackend(cfg, p, M.CUDA_BF16)
     z = np.load(spec.dir / "layers_text.npz")
     tok = decode_npz["all_ids"][:, N_PROMPT]
-    from tests._golden_suite import golden_states, key
     gs = golden_states(decode_npz, "prefill", cfg)
     _, st_ours = ours.step(tok, gs)
     _, st_ref = torch_backend.step(tok, gs)

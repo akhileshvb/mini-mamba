@@ -30,6 +30,7 @@ MAX_PROMPT_TOKENS = 4096
 MAX_DOCUMENT_TOKENS = 12288
 MAX_NEW_TOKENS = 1000
 
+
 def strong_baseline_ratio() -> float | None:
     """How much faster the bf16 fused-kernel greedy baseline decodes than the naive side (siso-1.5b,
     mean over eval/naive_baseline.py's prompt sets); the page divides its speedup by it."""
@@ -268,7 +269,6 @@ def make_handler(worker: GpuWorker):
                 self.end_headers()
                 self.wfile.write(data)
             elif self.path == "/api/info":
-                e = worker.engine
                 self._json({"questions": QUESTIONS, "examples": EXAMPLES, "documents": sample_documents(),
                             "default_suggestion": DEFAULT_SUGGESTION, "strong_baseline_ratio": strong_baseline_ratio()})
             else:

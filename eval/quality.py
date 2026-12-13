@@ -20,7 +20,6 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-
 from eval.common import (INK, INK2, MODELS, MUTED, SURFACE, all_windows, nll_per_position, plt, save, style,
                          tokenizer, wikitext_ids, write_csv, write_json)
 from mamba3 import model as M

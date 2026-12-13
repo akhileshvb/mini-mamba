@@ -45,7 +45,7 @@ import mlx.core as mx
 import numpy as np
 from mlx.utils import tree_flatten
 
-from eval.bench import system_info, weight_bytes
+from eval.bench import system_info
 from eval.common import INK, INK2, MODELS, MUTED, SURFACE, BLUE, all_windows, plt, save, style, windows, write_csv, write_json
 from eval.kernels import _pr_prefill, load_pr, state_bytes
 from eval.quant_study import deploy_dir
@@ -215,17 +215,17 @@ def main(argv=None):
                 dec.generate(warm[:256], 32, K)
             decs[name] = (dec, tgt, drf, prec)
         prefill = {}
-        for name, (dec, tgt, drf, prec) in decs.items():
+        for dec, tgt, _, prec in decs.values():
             if (tgt, prec.name) not in prefill:
                 prefill[(tgt, prec.name)] = time_prefill(dec, prompts[0])
         runs = {name: [] for name in decs}
         for rnd in range(args.rounds):
-            for name, (dec, tgt, drf, prec) in decs.items():
+            for name, (dec, _, drf, _) in decs.items():
                 runs[name].append(run_config(dec, prompts, drf is not None))
                 print(f"  round {rnd + 1} {name:42s} {runs[name][-1]['ms_per_token']:6.2f} ms/token", flush=True)
         greedy_tokens = {(tgt, prec.name): runs[name][0]["tokens"] for name, (_, tgt, drf, prec) in decs.items() if drf is None}
         ppl = {}
-        for name, (dec, tgt, drf, prec) in decs.items():
+        for name, (_, tgt, drf, prec) in decs.items():
             rs = runs[name]
             pre_ms, pre_extra = prefill[(tgt, prec.name)]
             w = [sets[tgt]] + ([sets[drf]] if drf else [])

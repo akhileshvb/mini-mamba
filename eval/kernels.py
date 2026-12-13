@@ -3,7 +3,7 @@
     python -m eval.kernels baseline    # end to end: decode (batch 1/4/16, sync and pipelined), prefill, memory, quality
     python -m eval.kernels breakdown   # where the time goes: decode components, prefill per layer
     python -m eval.kernels deploy      # kernels on the W4 / W3 deploy models (needs results/deploy_table.json)
-    python -m eval.kernels baseline --models siso-1.5b mimo-1.5b --suffix _1.5b   # other sizes
+    python -m eval.kernels baseline --models siso-1.5b mimo-1.5b --out results/1.5b   # other sizes
 
 Implementations, all native bf16 on the same converted weights:
   mlx-lm PR #1021  ml-explore/mlx-lm#1021 "Add Mamba3" (installed from refs/pull/1021/head), unmodified:
@@ -78,8 +78,7 @@ def pr_decode(pm, batch, pipelined, n=128, warmup=16):
     tok = mx.argmax(lg, axis=-1)
 
     def nxt(tok):
-        t = mx.argmax(pm(tok[:, None], cache)[:, -1], axis=-1)
-        return t
+        return mx.argmax(pm(tok[:, None], cache)[:, -1], axis=-1)
     for _ in range(warmup):
         tok = nxt(tok)
         mx.eval(tok, [c_.state for c_ in cache])
@@ -210,13 +209,12 @@ def decode_breakdown(cfg, p) -> list[dict]:
     out = []
     for name, prec in (("op-by-op", REF), ("kernels", KER)):
         full = bench_decode(cfg, p, prec, compiled=True)["median_ms"]
-        orig_step, defaults = M.mixer_step, M.block_step.__defaults__
+        defaults = M.block_step.__defaults__
         M.block_step.__defaults__ = defaults[:-1] + (_no_core_mixer,)
         try:
             no_core = bench_decode(cfg, p, prec, compiled=True)["median_ms"]
         finally:
             M.block_step.__defaults__ = defaults
-            M.mixer_step = orig_step
         out.append({"impl": name, "step_ms": full, "without_ssm_core_ms": no_core, "ssm_core_ms": full - no_core})
     h = mx.random.normal((1, cfg.d_model)).astype(mx.bfloat16)
     lm = mx.compile(lambda h: h @ p["lm_head.weight"].T)

@@ -88,7 +88,7 @@ of lengths 33, 34, 48, 96, and step_logits == parallel_logits by construction. C
     SISO-sized angles. What a frame drift cannot change is ssm de-rotated by its own angle
     (only relative angles θ_s - θ_t remain; see eval/angles.py `offset`): that is asserted at
     5x EPS for both models ("ssm_unrot"); raw angle / ssm are info rows for MIMO.
-  * The length-32 golden snapshot is unreliable (README "Golden data notes",
+  * The length-32 golden snapshot is unreliable (README "Known upstream issues",
     scripts/mimo_golden_consistency.py): stepping our step() from it gives a 1-token angle error
     3-11x the 33->34 error in layers 4-11, and the excess does not grow with span length (a fixed
     offset of that run, not our increment). So the angle increment is asserted on 33->34 only, the
@@ -115,7 +115,7 @@ import torch
 import torch.nn.functional as F
 
 from mamba3 import reference_torch as R
-from tests._checks import check, info, max_abs, rel_rms, unwrap_like
+from tests._checks import _as_f64, check, info, max_abs, rel_rms, unwrap_like
 
 ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = ROOT / "tests" / "golden" / "siso-187m"
@@ -227,8 +227,8 @@ RANDOM_FLOOR_LENS = (128, 1024, 2048)
 def kl_and_top1(ours, gold) -> tuple[float, float]:
     """Mean over positions of KL(softmax(gold) || softmax(ours)), and the fraction of positions
     whose argmax agrees. ours, gold: (positions, V) logits."""
-    a = torch.log_softmax(torch.as_tensor(np.asarray(ours) if not isinstance(ours, torch.Tensor) else ours).double(), -1)
-    g = torch.log_softmax(torch.as_tensor(np.asarray(gold)).double().reshape(a.shape), -1)
+    a = torch.log_softmax(_as_f64(ours), -1)
+    g = torch.log_softmax(_as_f64(gold).reshape(a.shape), -1)
     kl = (g.exp() * (g - a)).sum(-1).mean().item()
     return kl, (a.argmax(-1) == g.argmax(-1)).double().mean().item()
 
@@ -304,9 +304,8 @@ def unrotate_ssm(cfg, ssm, angle) -> torch.Tensor:
 
 def _sq(a, b) -> tuple[float, float]:
     """(Σ|a-b|², Σ|b|²): the parts of relRMS, so errors can be aggregated over positions."""
-    a, b = torch.as_tensor(np.asarray(a) if not isinstance(a, torch.Tensor) else a).double(), \
-        torch.as_tensor(np.asarray(b) if not isinstance(b, torch.Tensor) else b).double()
-    b = b.reshape(a.shape)
+    a = _as_f64(a)
+    b = _as_f64(b).reshape(a.shape)
     return float((a - b).square().sum()), float(b.square().sum())
 
 

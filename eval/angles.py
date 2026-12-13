@@ -323,7 +323,8 @@ def main_timescale(args):
         ax.set_xlabel(xl, color=INK2, fontsize=10)
         ax.set_ylabel(yl, color=INK2, fontsize=10)
         ax.text(0.99, 0.04, f"Spearman ρ = {r:+.2f}", transform=ax.transAxes, ha="right", color=INK2, fontsize=9)
-    axes[0].set_title(f"+{eps:.0%} rotation-rate error on one head at a time (288 heads, 2 x 2080 tokens)",
+    axes[0].set_title(f"+{eps:.0%} rotation-rate error on one head at a time ({cfg.n_layer * cfg.nheads} heads, "
+                      f"{ev.shape[0]} x {ev.shape[1]} tokens)",
                       color=INK, fontsize=11, loc="left")
     fig.subplots_adjust(hspace=0.4)
     save(fig, args.out / "angle_timescale.png")

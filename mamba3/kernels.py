@@ -340,10 +340,6 @@ _DECODE_MAIN_SRC = """
 """
 
 
-def _split_main_src() -> str:
-    return _DECODE_MAIN_SRC
-
-
 _decode_split_kernels = None
 SPLIT_MIN_BATCH = 8
 TGY_SPLIT = 4   # simdgroups per threadgroup in the main kernel
@@ -361,7 +357,7 @@ def _get_decode_split_kernels():
             name="mamba3_mixer_step_main",
             input_names=["zxbc", "xin", "kq_in", "ssm_in", "k_in", "v_in", "dt_bias", "Dp", "mimo_x", "mimo_z",
                          "mimo_o", "consts"],
-            output_names=["y_out", "ssm_out", "v_out"], header=_HEADER, source=_split_main_src())
+            output_names=["y_out", "ssm_out", "v_out"], header=_HEADER, source=_DECODE_MAIN_SRC)
         _decode_split_kernels = (prep, main)
     return _decode_split_kernels
 
@@ -410,6 +406,14 @@ def _consts(cfg) -> mx.array:
     return _ones_cache[key]
 
 
+def _split_offsets(cfg) -> list[int]:
+    """Start column of each in_proj slice (z, x, B, C, dd_dt, dd_A, trap, angles) in the unsplit row."""
+    off = [0]
+    for s in cfg.split_sizes[:-1]:
+        off.append(off[-1] + s)
+    return off
+
+
 def mixer_step_fused(cfg, p: dict, prefix: str, u: mx.array, st, prec, phase: str = "step"):
     """Same contract as model.mixer_step (no quant / record). u: (B, d_model)."""
     Bsz = u.shape[0]
@@ -417,9 +421,7 @@ def mixer_step_fused(cfg, p: dict, prefix: str, u: mx.array, st, prec, phase: st
     w = lambda name: p[f"{prefix}.{name}"]  # noqa: E731
     zxbc = M._lin(u, w("in_proj.weight"), prec)
     sizes = cfg.split_sizes
-    off = [0]
-    for s in sizes[:-1]:
-        off.append(off[-1] + s)
+    off = _split_offsets(cfg)
     in_step = phase == "step"
     st_dtype = prec.state_dtype if in_step else mx.float32
     kv_dtype = prec.kv_dtype if in_step else mx.float32
@@ -645,12 +647,12 @@ def chunk_scan_fused(cfg, p: dict, prefix: str, x, z, q_rot, k_rot, a_l, gamma_l
 
 
 # ---------------------------------------------------------------------------------------------------
-# v2: the same scan on simdgroup_matrix 8x8 MMA, plus a fused q/k prep kernel.
+# MMA scan (_SCAN2_SRC): the same scan on simdgroup_matrix 8x8 MMA, plus a fused q/k prep kernel.
 #
 # qk_rotate: per-head bias + rotation straight from the compact normalized B/C (B, L, R, N) (shared by
 #   all heads, G = 1) and the angles (B, L, H, S); writes q, k (B, L, R, H, N) once. Replaces the
 #   repeat -> bias -> rotate op chain (several (B, L, R, H, N) fp32 intermediates per layer).
-# scan v2: chunks of T = 32 rows (LC = 32 // R tokens). Per chunk, with S (PT x N) in threadgroup
+# the scan: chunks of T = 32 rows (LC = 32 // R tokens). Per chunk, with S (PT x N) in threadgroup
 #   memory: M = Q K^T (lower block-triangle), Y = Q S^T, then mask/decay M, Y *= exp(cs),
 #   Y += M X, gate + rank sum -> y, X <- decayed/scaled X, S = exp(cs_end) S + X^T K.
 #   Inputs are zero-padded to whole chunks: a padded token has a = 0 (decay 1) and x = 0, so the
@@ -870,6 +872,12 @@ def scan2_eligible(cfg) -> bool:
     return T % R == 0 and cfg.headdim % PT == 0 and N % 8 == 0 and PT % 8 == 0 and tg_bytes <= 32768
 
 
+def _pad_time(t: mx.array, Lp: int) -> mx.array:
+    """Zero-pad axis 1 (time) of t to length Lp."""
+    L = t.shape[1]
+    return t if Lp == L else mx.pad(t, [(0, 0), (0, Lp - L)] + [(0, 0)] * (t.ndim - 2))
+
+
 def chunk_scan_mma(cfg, p: dict, prefix: str, x, z, q_rot, k_rot, a_l, gamma_l, scale_l, S0, prec):
     """Same contract as chunk_scan_fused (chunk length fixed at SCAN2_ROWS // R tokens)."""
     Bsz, L, H, P = x.shape
@@ -877,10 +885,7 @@ def chunk_scan_mma(cfg, p: dict, prefix: str, x, z, q_rot, k_rot, a_l, gamma_l, 
     LC = SCAN2_ROWS // R
     Lp = -(-L // LC) * LC
     f32 = lambda t: t.astype(mx.float32)  # noqa: E731
-
-    def pad(t):
-        t = f32(t)
-        return t if Lp == L else mx.pad(t, [(0, 0), (0, Lp - L)] + [(0, 0)] * (t.ndim - 2))
+    pad = lambda t: _pad_time(f32(t), Lp)  # noqa: E731
     y, S = _get_scan2_kernel()(
         inputs=[pad(x), pad(z), pad(q_rot), pad(k_rot), pad(a_l), pad(gamma_l), pad(scale_l), f32(S0),
                 f32(p[f"{prefix}.D"]), _mimo(p, prefix, "x", cfg), _mimo(p, prefix, "z", cfg),
@@ -893,14 +898,14 @@ def chunk_scan_mma(cfg, p: dict, prefix: str, x, z, q_rot, k_rot, a_l, gamma_l, 
 
 
 # ---------------------------------------------------------------------------------------------------
-# v3: the MMA scan with q/k built inside it (no (B, L, R, H, N) q/k arrays in device memory).
+# MMA scan with q/k built inside it (_SCAN3_SRC; no (B, L, R, H, N) q/k arrays in device memory).
 #
 # Per chunk the threadgroup builds its head's rotated q/k rows from the compact normalized B/C
 # (B, L, R, N), the per-head biases and cos/sin of the angles, in NPART column slices of N / NPART
 # (a full T x N Q and K would not fit in 32 KB of threadgroup memory next to the state). Per slice:
 #   M += Q_p K_p^T and Y += Q_p S_p^T (accumulated in simdgroup registers across slices), then
 #   S_p = exp(cs_end) S_p + V^T K_p (V = x_r decayed to the chunk end and scaled, built up front).
-# The rest is v2: mask/decay M, Y *= exp(cs), Y += M X, gate + rank sum.
+# The rest is as in _SCAN2_SRC: mask/decay M, Y *= exp(cs), Y += M X, gate + rank sum.
 # A MIMO rotation pair (i, N/2 + i) spans two slices: each element reads its partner's raw value
 # from device memory (B/C rows are shared by all heads, so they stay in cache).
 # ---------------------------------------------------------------------------------------------------
@@ -1116,10 +1121,7 @@ def chunk_scan_mma_qk(cfg, p: dict, prefix: str, x, z, Bn, Cn, angles, a_l, gamm
     LC = SCAN2_ROWS // R
     Lp = -(-L // LC) * LC
     f32 = lambda t: t.astype(mx.float32)  # noqa: E731
-
-    def pad(t):
-        t = f32(t)
-        return t if Lp == L else mx.pad(t, [(0, 0), (0, Lp - L)] + [(0, 0)] * (t.ndim - 2))
+    pad = lambda t: _pad_time(f32(t), Lp)  # noqa: E731
     angles = f32(angles)
     y, S = _get_scan3_kernel()(
         inputs=[pad(x), pad(z), pad(Bn), pad(Cn), f32(p[f"{prefix}.B_bias"]), f32(p[f"{prefix}.C_bias"]),

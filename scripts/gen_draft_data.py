@@ -3,9 +3,9 @@
     python -m scripts.gen_draft_data --tokens 1500000 --out data/draft_head/siso-1.5b
 
 Used by scripts/build_w4.py (GPTQ calibration: the token ids) and mamba3/certified.py (the principal
-directions of the final hidden states: the features). It was first written as training data for a
-recurrent draft head, an experiment that did not beat the 187M draft and was removed (see commit
-2c12f33); the output directory keeps its old name.
+directions of the final hidden states: the features). The output directory, data/draft_head, is named
+after its first use: training data for a recurrent draft head (removed in commit 2c12f33: it did not
+beat the 187M draft).
 
 No dataset is read, so WikiText and eval/prompts.py stay untouched for evaluation. Every row starts
 from the start-of-text token alone and is sampled from the 1.5B model, so the text follows whatever

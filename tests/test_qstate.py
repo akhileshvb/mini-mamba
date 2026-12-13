@@ -87,7 +87,7 @@ def test_stochastic_rounding_unbiased(model, monkeypatch):
     u0 = mx.random.normal((1, cfg.d_model)).astype(mx.bfloat16)
     deq = Q.unpack(sq, lay, H, P, N)
     errs = []
-    for t in range(256):
+    for _ in range(256):
         u = u0 + (mx.random.normal(u0.shape) * 1e-2).astype(mx.bfloat16)
         _, s = M.mixer_step(cfg, pq, pre, u, LayerState(st.angle, sq, st.k, st.v), M.NATIVE_BF16_K)
         _, s_f = M.mixer_step(cfg, p, pre, u, LayerState(st.angle, deq, st.k, st.v), M.NATIVE_BF16_K)

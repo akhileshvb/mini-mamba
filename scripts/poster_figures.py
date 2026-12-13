@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import csv
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -107,7 +106,7 @@ def dsq_sensitivity():
     series = [s for s in series if s[0].exists()]
     if not series:
         return
-    from eval.state_decay import spearman
+    from eval.common import spearman
     fig, ax = plt.subplots(figsize=(5.6, 4.2))
     style(ax)
     for path, name, color in series:
@@ -224,6 +223,7 @@ def dsq_throughput():
         print("skip: no throughput results")
         return
     rr = [r for f in files for r in rows(f)]
+    # results/state_decay_throughput.json was written with older config names
     base = {"fp32 state, fused kernel", "fp32 fused (before)"}
     best = {"int8 + int4 fastest 40%", "int8+int4 40%", "int8 + int4 40%"}
     fig, ax = plt.subplots(figsize=(6.0, 4.2))
@@ -304,7 +304,7 @@ def dsq_stability():
 # ---------------------------------------------------------------- Mamba-3 analysis
 
 def mamba_spec_decode():
-    f = R / "1.5b" / "v2" / "spec_decode.csv"
+    f = R / "1.5b" / "spec_decode.csv"
     if not have(f):
         return
     rr = rows(f)

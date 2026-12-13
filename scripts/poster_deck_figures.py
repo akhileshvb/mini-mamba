@@ -1,4 +1,4 @@
-"""Poster figures (tinyml_poster.pptx): PNGs at their printed size, Lato like the poster text.
+"""Poster figures (docs/poster/template.pptx): PNGs at their printed size, Lato like the poster text.
 
     python scripts/poster_deck_figures.py [--variant mimo] [--out results/poster]
 
@@ -6,7 +6,7 @@ results_speed.png    decode speedup of each method and combination at 1.5B (resu
                      from results/stack.json if the 1.5B file is missing)
 results_memory.png   memory footprint at the largest size available: weights / working memory (incl. the recurrent state)
 analysis_state.png   KL(unquantized || quantized) vs position with the SSM state rewritten at 8 bits every token: RTN / stochastic / error feedback
-analysis_spec.png    speculative decoding settings at 1.5B (results/1.5b/v2/spec_decode.csv): rollback x draft, k = 8, synced
+analysis_spec.png    speculative decoding settings at 1.5B (results/1.5b/spec_decode.csv): rollback x draft, k = 8, synced
 """
 
 from __future__ import annotations
@@ -23,12 +23,9 @@ import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from matplotlib.patches import Patch
 
-LATO = Path("/usr/local/texlive/2026/texmf-dist/fonts/truetype/typoland/lato")
-for f in ("Lato-Regular.ttf", "Lato-Bold.ttf", "Lato-Italic.ttf"):
-    if (LATO / f).exists():
-        font_manager.fontManager.addfont(str(LATO / f))
+for f in (Path(__file__).resolve().parent.parent / "paper_figures" / "fonts").glob("*.ttf"):   # Lato (SIL OFL)
+    font_manager.fontManager.addfont(str(f))
 
-# Categorical slots validated with the dataviz validator (light surface): all six checks pass.
 RED, BLUE, GOLD = "#A82424", "#2F7FB8", "#B88400"
 NEUTRAL = "#B9B7B2"                     # "the rest" (working memory): not a series hue
 INK, INK2, GRID, SURFACE = "#1A1A1A", "#555555", "#E6E4E0", "#FFFFFF"
@@ -111,7 +108,7 @@ def fig_speed(stacks: dict, out: Path, variant: str):
     for j, s in enumerate(sizes):
         st = stacks[s]
         base = st["bf16"]["ms_per_token"]
-        for y, (label, cfg) in zip(ys, rows):
+        for y, (_, cfg) in zip(ys, rows):
             if cfg not in st:
                 continue
             v = base / st[cfg]["ms_per_token"]
@@ -144,15 +141,14 @@ def fig_memory(stacks: dict, out: Path, variant: str):
     ys = ypos()
     fig, ax = plt.subplots(figsize=(7.08, 4.0))
     xmax = 0
-    for y, (label, cfg) in zip(ys, rows):
+    for y, (_, cfg) in zip(ys, rows):
         if cfg not in st:
             continue
         r = st[cfg]
-        w, sm = r["weights_mb"] / 1e3, r["state_mb"] / 1e3
-        extra = max(r["prefill_extra_mb"], r["decode_extra_mb"]) / 1e3
-        rest = extra                                       # holds the recurrent state (10-54 MB: too thin to draw)
+        w = r["weights_mb"] / 1e3
+        extra = max(r["prefill_extra_mb"], r["decode_extra_mb"]) / 1e3   # includes the recurrent state (10-54 MB: too thin to draw)
         left = 0.0
-        for v, c in ((w, RED), (rest, NEUTRAL)):
+        for v, c in ((w, RED), (extra, NEUTRAL)):
             ax.barh(y, v, left=left, height=0.62, color=c, edgecolor=SURFACE, linewidth=1.5)
             left += v
         ax.annotate(f"{left:.1f} GB" if left >= 1 else f"{left * 1e3:.0f} MB", (left, y), xytext=(5, 0),
@@ -202,7 +198,7 @@ def fig_state(out: Path, variant: str):
 
 
 def fig_spec(out: Path, variant: str):
-    rows = [r for r in csv.DictReader(open("results/1.5b/v2/spec_decode.csv"))
+    rows = [r for r in csv.DictReader(open("results/1.5b/spec_decode.csv"))
             if r["model"].startswith(variant) and r["sync"] == "True" and r["k"] == "8"]
     drafts = [("W4 draft", "W4 blocks", RED), ("W8 draft", "W8 all", BLUE)]
     rbs = [("rebuild from\nsaved inputs", "rebuild"), ("recompute\naccepted", "recompute"), ("save every\nstate", "states")]

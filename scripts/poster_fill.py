@@ -1,6 +1,6 @@
-"""Fill tinyml_poster.pptx's Results / Analysis / Conclusions from the result files; writes a new deck.
+"""Fill docs/poster/template.pptx's Results / Analysis / Conclusions from the result files; writes a new deck.
 
-    python scripts/poster_deck_figures.py && python scripts/poster_fill.py [--src tinyml_poster.pptx] [--dst tinyml_poster_filled.pptx]
+    python scripts/poster_deck_figures.py && python scripts/poster_fill.py [--src docs/poster/template.pptx] [--dst docs/poster/poster.pptx]
 
 Also: authors line (from the proposal), the rank-pruning method bullet, real subscripts in the recurrence (Lato has no Unicode subscript
 t), and the speculative decoding bullet's greedy claim (exact in fp32, near-ties can flip in bf16).
@@ -11,8 +11,8 @@ else the 187M numbers stand in and the text says 187M).
 from __future__ import annotations
 
 import argparse
+import csv
 import json
-import math
 import shutil
 import tempfile
 import zipfile
@@ -48,39 +48,23 @@ def numbers(variant: str = "mimo") -> dict:
     PR, K = "mlx-lm PR #1021", "bf16 + kernels"
     gb = lambda st, c: st[c]["footprint_mb"] / 1e3
     rank = json.loads(Path("results/rank_prune.json").read_text())
-    half = next(r for r in rank["rows"] if r["kind"].startswith("per-layer") and abs(r["fraction_removed"] - 0.5) < 1e-6) \
-        if isinstance(rank, dict) and "rows" in rank else None
+    half = next(r for r in rank["rows"] if r["kind"].startswith("per-layer") and abs(r["fraction_removed"] - 0.5) < 1e-6)
     big_ang = all(Path(f"results/1.5b/{x}.json").exists() for x in ("angle_offset", "angle_quant", "quant_state"))
-    adir = Path("results/1.5b" if big_ang else "results")
-    off = json.loads((adir / "angle_offset.json").read_text())["variants"]
-    ang = json.loads((adir / "angle_quant.json").read_text())["results"]
     n = {
         "size": size,
-        "w4x": spd(big, W4), "w4ms": big[W4]["ms_per_token"], "w4gb": gb(big, W4), "bfgb": gb(big, "bf16"),
-        "kgb": gb(big, K), "dppl": round(big[W4]["ppl"], 2) - round(big["bf16"]["ppl"], 2), "ppl_bf": big["bf16"]["ppl"], "ppl_w4": big[W4]["ppl"],
+        "w4x": spd(big, W4), "w4gb": gb(big, W4), "bfgb": gb(big, "bf16"),
+        "dppl": round(big[W4]["ppl"], 2) - round(big["bf16"]["ppl"], 2), "ppl_bf": big["bf16"]["ppl"], "ppl_w4": big[W4]["ppl"],
         "specx": spd(big, SPEC), "specgb": gb(big, SPEC), "w4specx": spd(big, W4SPEC),
         "k187": spd(s187, K), "kbig": spd(big, K),
         "wgb": big["bf16"]["weights_mb"] / 1e3,
         "pr_dec": big[PR]["ms_per_token"] / big[K]["ms_per_token"], "pr_pre": big[PR]["prefill_ms"] / big[K]["prefill_ms"],
-        "mem_vs_pr": gb(big, PR) / gb(big, W4),
         "state_mb": big["bf16"]["state_mb"],
         "w8dppl": big["W8 + kernels"]["ppl"] - big["bf16"]["ppl"],
-        "acc": big[SPEC].get("acceptance", float("nan")),
-        "off_joint": off["consistent offset c=1 rad (angle + k + ssm)"]["mean_dnll"],
-        "off_alone": off["angle-only offset c=1 rad"]["max_abs_dnll"],
-        "ang8": ang["angles/8b/rtn"]["mean_dnll"],
-        "angstate8": next(r["mean_dnll"] for r in json.loads((adir / "quant_state.json").read_text())["rows"]
-                          if r["model"].startswith(variant) and r["config"].startswith("angle state 8b")),
-        "angstate16": next(r["mean_dnll"] for r in json.loads((adir / "quant_state.json").read_text())["rows"]
-                           if r["model"].startswith(variant) and r["config"].startswith("angle state 16b")),
         "ang_size": "" if big_ang else " (SISO-187M)",
-        "rank_kl": half["mean_kl"] if half else 2.17,
+        "rank_kl": half["mean_kl"],
         "pre_k": big["bf16"]["prefill_ms"] / big[K]["prefill_ms"], "mem_k": gb(big, "bf16") / gb(big, K),
     }
     # SISO at the same size (one line in the caption)
-    siso = stack("results/1.5b/stack.json" if s15 else "results/stack.json") if variant == "mimo" else None
-    if siso:
-        siso = {c: r for c, r in siso.items()}
     other = {r["config"]: r for r in json.loads(Path("results/1.5b/stack.json" if s15 else "results/stack.json").read_text())["rows"]
              if r["model"].startswith("siso")}
     n["siso_w4x"], n["siso_specx"] = spd(other, W4), spd(other, SPEC)
@@ -95,21 +79,15 @@ def numbers(variant: str = "mimo") -> dict:
     dt = {r["config"]: r for r in json.loads(Path("results/deploy_table.json").read_text())["rows"] if r["model"].startswith(variant)}
     n["kl_rtn"] = dt["W4 RTN, vocab bf16 | weight-only"]["mean_kl"]
     n["kl_gh"] = dt["W4 GPTQ + residual Hadamard, vocab bf16 | weight-only"]["mean_kl"]
-    n["kl_a8"] = dt["W4 GPTQ + residual Hadamard, vocab bf16 | A8in"]["mean_kl"]
-    w4d = dt["W4 GPTQ + residual Hadamard, vocab W8 | weight-only"]
-    n["kl_first"], n["kl_last"] = w4d["mean_kl_0_512"], w4d["mean_kl_2048_4096"]
     sr = {r["config"]: r["mean_kl"] for r in json.loads(Path("results/quant_state_rounding.json").read_text())["rows"]
           if r["model"].startswith(variant)}
-    n["st8_rtn"], n["st8_ef"], n["st4_ef"] = (sr["ssm 8b per-head, rtn"], sr["ssm 8b per-head, error feedback"],
-                                              sr["ssm 4b per-head, error feedback"])
+    n["st8_rtn"], n["st4_ef"] = sr["ssm 8b per-head, rtn"], sr["ssm 4b per-head, error feedback"]
     assert n["st4_ef"] < n["st8_rtn"], "the conclusion says 4-bit error feedback beats 8-bit round-to-nearest"
     big_sr = Path("results/1.5b/quant_state_rounding.json")
-    n["st_size"] = "1.5B" if big_sr.exists() else "187M"
     rows = {r["config"]: r for r in json.loads((big_sr if big_sr.exists() else Path("results/quant_state_rounding.json")).read_text())["rows"]
             if r["model"].startswith(variant)}
     n["st_rtn_end"] = rows["ssm 8b per-head, rtn"]["mean_kl_2048_4096"]
-    import csv
-    sp = [r for r in csv.DictReader(open("results/1.5b/v2/spec_decode.csv"))
+    sp = [r for r in csv.DictReader(open("results/1.5b/spec_decode.csv"))
           if r["model"].startswith(variant) and r["sync"] == "True" and r["k"] == "8"]
     pick = lambda d, rb: next(r for r in sp if r["draft"].startswith(d) and r["rollback"] == rb)
     n["sp_w4"], n["sp_w8"] = float(pick("W4", "rebuild")["speedup"]), float(pick("W8", "rebuild")["speedup"])
@@ -121,13 +99,6 @@ def numbers(variant: str = "mimo") -> dict:
     n["st_ef_end"] = rows["ssm 8b per-head, error feedback"]["mean_kl_2048_4096"]
     assert n["w4specx"] < n["w4x"], "the 'methods compete' sentence assumes W4 + spec is slower than W4 alone"
     return n
-
-
-def sci(x: float) -> str:
-    """1.4e-07 -> 10⁻⁷ (order of magnitude, for the poster)."""
-    e = round(math.log10(abs(x)))
-    sup = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
-    return "10" + str(e).translate(sup)
 
 
 # ------------------------------------------------------------------ DrawingML builders
@@ -303,7 +274,7 @@ def build(src: Path, dst: Path, figs: Path):
     fix_subscripts(shape(tree, "141"))
     fix_greedy(shape(tree, "149"))
     replace_text(shape(tree, "143"), "per layer for a real speedup", "per layer, to test for a speedup")
-    concl = shape(tree, "146")                          # header: no future work any more; move down below the Analysis text
+    concl = shape(tree, "146")                          # header without "Future Work", moved below the Analysis text
     replace_text(concl, "Conclusions and Future Work", "Conclusions")
     concl.find(".//a:off", NS).set("y", "13500000")
     sptree.remove(shape(tree, "145"))                   # the empty Discussions / Future Research placeholder
@@ -362,8 +333,8 @@ def build(src: Path, dst: Path, figs: Path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--src", type=Path, default=Path("tinyml_poster.pptx"))
-    ap.add_argument("--dst", type=Path, default=Path("tinyml_poster_filled.pptx"))
+    ap.add_argument("--src", type=Path, default=Path("docs/poster/template.pptx"))
+    ap.add_argument("--dst", type=Path, default=Path("docs/poster/poster.pptx"))
     ap.add_argument("--figs", type=Path, default=Path("results/poster"))
     args = ap.parse_args()
     c = build(args.src, args.dst, args.figs)

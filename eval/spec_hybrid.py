@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import time
 from pathlib import Path
 
 import mlx.core as mx
@@ -55,7 +54,7 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("results/1.5b/hybrid"))
     args = ap.parse_args()
     mx.set_cache_limit(2 * 2**30)
-    SD.PREC = M.NATIVE_BF16
+    SD.PREC = M.NATIVE_BF16                    # quality() below scores the W8 target on the op-by-op bf16 path
     warm, *prompts = windows(129, N_PROMPTS + 1, skip=60)
     rows = []
     for model in args.models:
@@ -91,7 +90,6 @@ def main():
         for name, tp, kw in variants:
             dec = HybridSpecDecoder(cfg, tp, dcfg, dq, PREC, refine=kw.get("multistep", True), **kw)
             dec.warmup(warm)
-            t0 = time.time()
             res, st = [], {}
             for pr in prompts:
                 res.append(dec.generate(pr, N_NEW))
