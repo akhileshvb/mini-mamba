@@ -95,10 +95,6 @@ class Result:
     decode_peak_gb: float | None = None  # peak MLX memory while decoding (measure_peak=True)
 
     @property
-    def ms_per_token(self) -> float:
-        return 1e3 * self.seconds / len(self.tokens)
-
-    @property
     def acceptance(self) -> float:
         proposed = sum(self.drafted) if self.drafted is not None else self.k * len(self.accepted)
         return sum(self.accepted) / proposed

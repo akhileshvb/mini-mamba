@@ -26,7 +26,6 @@ NS = {"p": "http://schemas.openxmlformats.org/presentationml/2006/main",
       "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
 DECL = " ".join(f'xmlns:{k}="{v}"' for k, v in NS.items())
 MAROON = "8C1515"
-EMU = 914400
 AUTHORS = "Tanmay Patel, Akhilesh Balasingam, Aayush Kumar, Minyoung Hwang, Dishay Mehta"
 
 
