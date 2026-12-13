@@ -72,6 +72,10 @@ the results of the command it points to.
 | `eval.quant_study deploy_table` | `deploy_table.{json,csv}`, `deploy_table_curves.csv` |
 | `eval.quant_study deploy_pipeline` ← deploy_table | `deploy_pipeline.{json,csv}` |
 | `eval.quant_study deploy_zeroshot` ← deploy_table | `quality_zeroshot_{siso,mimo}-187m_W{4,3}-deploy.json` |
+| `eval.quant_study deploy_save --models siso-187m mimo-187m` ← deploy_table | `deploy_save.{json,csv}`; W4 deploy weights in `weights/<model>-W4-deploy/` |
+| `eval.quant_study deploy_save --models mimo-1.5b siso-1.5b --lean --out results/1.5b` ← deploy_table | `1.5b/deploy_save.{json,csv}` (lean build: fp32 Hessians, no fake-quant copy; fits 24 GB) |
+| `eval.stack` ← deploy_save | `stack.{json,csv,png}`: every method alone and combined, decode / prefill / memory / ppl |
+| `eval.stack --models mimo-1.5b siso-1.5b --out results/1.5b` ← deploy_save | `1.5b/stack.{json,csv,png}` |
 | `eval.rank contrib` | `rank_contrib.{json,csv,png}`, `rank_contrib_layer.csv` |
 | `eval.rank prune` ← contrib | `rank_prune.{json,csv,png}` |
 | `eval.spec_decode heads` | `draft_heads.{json,csv}` |
@@ -88,6 +92,7 @@ the results of the command it points to.
 | `eval.state_decay throughput --models siso-1.5b mimo-1.5b --batches 1 16 32 --suffix _1.5b` | `state_decay_throughput_1.5b.{json,csv}` (SISO B ≤ 32, MIMO B ≤ 16: larger batches did not fit next to other apps on a 24 GB laptop) |
 | `eval.state_decay stability --windows 2` (1.5B: `--models siso-1.5b mimo-1.5b --windows 1 --load-prec bf16 --suffix _1.5b`) | `state_decay_stability{,_1.5b}.{json,csv}` |
 | `scripts/poster_figures.py` ← the above | `poster/*.{png,pdf}` |
+| `scripts/poster_deck_figures.py` ← stack | `poster/{results,analysis}_*.png` (poster deck; `scripts/poster_fill.py` fills `tinyml_poster.pptx`) |
 | `eval.kernels baseline --models siso-1.5b mimo-1.5b --out results/1.5b` | `1.5b/kernels_baseline.{json,csv}` |
 | `eval.kernels breakdown --models siso-1.5b mimo-1.5b --out results/1.5b` | `1.5b/kernels_breakdown.{json,csv,png}` |
 | `eval.spec_decode spec --models siso-1.5b mimo-1.5b --prec native_bf16 --drafts rtn --out results/1.5b/native_bf16` | `1.5b/native_bf16/spec_decode.{json,csv}` (op-by-op path) |

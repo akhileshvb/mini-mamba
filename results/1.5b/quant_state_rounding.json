@@ -1,0 +1,55 @@
+{
+  "meta": {
+    "precision": "fp32_wrap",
+    "windows": 4,
+    "window": 4096,
+    "path": "eager step per token (state written every token)"
+  },
+  "rows": [
+    {
+      "model": "mimo-1.5b",
+      "config": "ssm 8b per-head, rtn",
+      "bits": 8,
+      "rounding": "rtn",
+      "positions": 4096,
+      "mean_dnll": 0.08544452412752435,
+      "mean_kl": 0.1358736369972327,
+      "mean_kl_0_512": 0.016438764300902964,
+      "mean_kl_512_2048": 0.08919353664393348,
+      "mean_kl_2048_4096": 0.2007424304362896,
+      "mean_dnll_0_512": 0.00798839284107089,
+      "mean_dnll_512_2048": 0.0633954325846086,
+      "mean_dnll_2048_4096": 0.12134537560632452
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "ssm 8b per-head, stochastic",
+      "bits": 8,
+      "rounding": "stochastic",
+      "positions": 4096,
+      "mean_dnll": 0.012885334435850382,
+      "mean_kl": 0.015094033484371244,
+      "mean_kl_0_512": 0.0058936630503578225,
+      "mean_kl_512_2048": 0.015168943000047988,
+      "mean_kl_2048_4096": 0.017337943956117045,
+      "mean_dnll_0_512": 0.005620067240670323,
+      "mean_dnll_512_2048": 0.010486203711479902,
+      "mean_dnll_2048_4096": 0.016500999277923256
+    },
+    {
+      "model": "mimo-1.5b",
+      "config": "ssm 8b per-head, error feedback",
+      "bits": 8,
+      "rounding": "error feedback",
+      "positions": 4096,
+      "mean_dnll": 0.0002512300561647862,
+      "mean_kl": 0.00017385604486003822,
+      "mean_kl_0_512": 0.0001430414143266806,
+      "mean_kl_512_2048": 0.00017160740340223016,
+      "mean_kl_2048_4096": 0.00018324618358673365,
+      "mean_dnll_0_512": 0.0010392304975539446,
+      "mean_dnll_512_2048": 0.000581300196548303,
+      "mean_dnll_2048_4096": -0.00019332265947014093
+    }
+  ]
+}

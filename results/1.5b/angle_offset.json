@@ -1,0 +1,31 @@
+{
+  "model": "mimo-1.5b",
+  "offset_at_token": 1024,
+  "windows": 4,
+  "variants": {
+    "consistent offset c=1 rad (angle + k + ssm)": {
+      "mean_dnll": 4.1469013521456603e-08,
+      "max_abs_dnll": 0.0004067420959472656,
+      "mean_abs_dnll_first64": 6.258487701416016e-06,
+      "mean_abs_dnll_last512": 1.4015007764101028e-05
+    },
+    "angle-only offset c=0.01 rad": {
+      "mean_dnll": 3.083803077444646e-05,
+      "max_abs_dnll": 0.036853790283203125,
+      "mean_abs_dnll_first64": 0.0025415942072868347,
+      "mean_abs_dnll_last512": 0.0008970804046839476
+    },
+    "angle-only offset c=0.1 rad": {
+      "mean_dnll": 0.00038421606000565804,
+      "max_abs_dnll": 0.35076141357421875,
+      "mean_abs_dnll_first64": 0.025349069386720657,
+      "mean_abs_dnll_last512": 0.009011597139760852
+    },
+    "angle-only offset c=1 rad": {
+      "mean_dnll": 0.014606473683180967,
+      "max_abs_dnll": 3.7059574127197266,
+      "mean_abs_dnll_first64": 0.25005725026130676,
+      "mean_abs_dnll_last512": 0.10355717339552939
+    }
+  }
+}

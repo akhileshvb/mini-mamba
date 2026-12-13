@@ -1,4 +1,4 @@
-"""Angle-state studies (SISO 187M). Hypothesis: only relative angle error over the span the state
+"""Angle-state studies (default SISO 187M; --model mimo-1.5b etc.). Hypothesis: only relative angle error over the span the state
 remembers matters; an absolute offset or a common drift is harmless.
 
     python -m eval.angles drift       # torch reference: fp32 vs bf16-rounded in_proj, 2048 sampled steps
@@ -45,9 +45,35 @@ def rolling(x: np.ndarray, w: int) -> np.ndarray:
     return out
 
 
+def _row(cache, b: int):
+    return tuple(M.LayerState(*(a[b:b + 1] for a in st.arrays())) for st in cache)
+
+
+def _cat(caches):
+    return tuple(M.LayerState(*(mx.concatenate([c[i].arrays()[j] for c in caches]) for j in range(len(M.STATE_FIELDS))))
+                 for i in range(len(caches[0])))
+
+
+def prefill_cache(cfg, p, ids, prec=M.FP32):
+    """Cache after ids (B, L), one window at a time."""
+    out = []
+    for b in range(ids.shape[0]):
+        _, _, c = M.forward_chunked(cfg, p, mx.array(ids[b:b + 1]), prec=prec, logits=False)
+        mx.eval([st.arrays() for st in c])
+        out.append(c)
+    return _cat(out)
+
+
 def eval_nll(cfg, p, ids, quant=None, cache=None, prec=M.FP32):
-    fh, _, cache = M.forward_chunked(cfg, p, mx.array(ids), cache=cache, quant=quant, prec=prec, logits=False)
-    return nll_per_position(p, fh, ids, chunk=256), cache
+    """(B, L-1) NLL, one window at a time (windows are independent; a 1.5B fp32 batch of 4 x 2080 does not fit)."""
+    nlls, caches = [], []
+    for b in range(ids.shape[0]):
+        fh, _, c = M.forward_chunked(cfg, p, mx.array(ids[b:b + 1]), cache=None if cache is None else _row(cache, b),
+                                     quant=quant, prec=prec, logits=False)
+        nlls.append(nll_per_position(p, fh, ids[b:b + 1], chunk=256))
+        caches.append(c)
+        del fh
+    return np.concatenate(nlls), _cat(caches)
 
 
 def _fig(nrows, height, width=9):
@@ -148,7 +174,7 @@ def main_drift(args):
 
 # ---- offset --------------------------------------------------------------------------
 
-def offset_cache(cache, c: float, consistent: bool):
+def offset_cache(cfg, cache, c: float, consistent: bool):
     """Add c rad to every angle state. consistent: also rotate the stored k and ssm by c (a pure
     change of frame, which must leave every output unchanged); otherwise a relative error of c."""
     out = []
@@ -156,25 +182,25 @@ def offset_cache(cache, c: float, consistent: bool):
         ang = st.angle + c
         if consistent:
             off = ang - st.angle
-            out.append(M.LayerState(angle=ang, ssm=M.rotate_pairwise(st.ssm, off[:, :, None]),
-                                    k=M.rotate_pairwise(st.k, off[:, None]), v=st.v))
+            out.append(M.LayerState(angle=ang, ssm=M.rotate(cfg, st.ssm, off[:, :, None]),     # SISO pairs (2i, 2i+1),
+                                    k=M.rotate(cfg, st.k, off[:, None]), v=st.v))             # MIMO (i, N/2 + i)
         else:
             out.append(M.LayerState(angle=ang, ssm=st.ssm, k=st.k, v=st.v))
     return tuple(out)
 
 
 def main_offset(args):
-    cfg, p = M.load_model()
+    cfg, p = M.load_model(f"weights/{args.model}-mlx")
     _, ev = text_windows()
     T0 = 1024
-    _, _, c0 = M.forward_chunked(cfg, p, mx.array(ev[:, :T0]), logits=False)
+    c0 = prefill_cache(cfg, p, ev[:, :T0])
     rest = ev[:, T0 - 1:]                           # overlap one token so NLL targets line up
     base, _ = eval_nll(cfg, p, rest[:, 1:], cache=c0)
     variants = [("consistent offset c=1 rad (angle + k + ssm)", 1.0, True)] + \
                [(f"angle-only offset c={c:g} rad", c, False) for c in (0.01, 0.1, 1.0)]
     rows, curves = {}, {}
     for name, c, cons in variants:
-        nll, _ = eval_nll(cfg, p, rest[:, 1:], cache=offset_cache(c0, c, cons))
+        nll, _ = eval_nll(cfg, p, rest[:, 1:], cache=offset_cache(cfg, c0, c, cons))
         d = nll - base
         curves[name] = np.abs(d).mean(0)
         rows[name] = {"mean_dnll": float(d.mean()), "max_abs_dnll": float(np.abs(d).max()),
@@ -194,13 +220,14 @@ def main_offset(args):
                  color=INK, fontsize=11, loc="left")
     ax.legend(frameon=False, fontsize=9, labelcolor=INK2, loc="center left", bbox_to_anchor=(0.0, 0.3))
     save(fig, args.out / "angle_offset.png")
-    write_json(args.out / "angle_offset.json", {"offset_at_token": T0, "windows": int(ev.shape[0]), "variants": rows})
+    write_json(args.out / "angle_offset.json", {"model": args.model, "offset_at_token": T0, "windows": int(ev.shape[0]),
+                                                "variants": rows})
 
 
 # ---- quant ---------------------------------------------------------------------------
 
 def main_quant(args):
-    cfg, p = M.load_model()
+    cfg, p = M.load_model(f"weights/{args.model}-mlx")
     calib, ev = text_windows()
     slices, bits_list, modes = ("angles", "dd_dt"), (8, 6, 4, 3), ("rtn", "floor")
     amax = calib_absmax(cfg, p, calib, slices)
@@ -236,7 +263,7 @@ def main_quant(args):
     axes[-1].set_xlabel("token position (teacher-forced real text)", color=INK2, fontsize=10)
     fig.subplots_adjust(hspace=0.3)
     save(fig, args.out / "angle_quant.png")
-    write_json(args.out / "angle_quant.json", {"precision": QUANT_PREC.name, "baseline_mean_nll": float(base.mean()),
+    write_json(args.out / "angle_quant.json", {"model": args.model, "precision": QUANT_PREC.name, "baseline_mean_nll": float(base.mean()),
                                                "absmax": {f"L{i}/{s}": v for (i, s), v in amax.items()}, "results": res})
 
 
@@ -259,7 +286,7 @@ def head_stats(cfg, p, calib):
 
 
 def main_timescale(args):
-    cfg, p = M.load_model()
+    cfg, p = M.load_model(f"weights/{args.model}-mlx")
     calib, ev = text_windows()
     ev = ev[:2]
     tau, omega = head_stats(cfg, p, calib)
@@ -315,6 +342,7 @@ def main():
     ap.add_argument("--steps", type=int, default=2048)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, default=Path("results"))
+    ap.add_argument("--model", default="siso-187m", help="offset / quant / timescale: checkpoint under weights/")
     args = ap.parse_args()
     studies = {"drift": main_drift, "offset": main_offset, "quant": main_quant, "timescale": main_timescale}
     for name in (studies if args.study == "all" else [args.study]):
