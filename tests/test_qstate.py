@@ -1,10 +1,10 @@
 """Quantized recurrent state (mamba3/qstate.py) and the split decode path (mamba3/kernels.py).
 
-  - pack / unpack equals eval.state_decay's row-scale RTN fake quant exactly, for 4 / 8 / 16 bits;
-  - one decode step on a packed state (RTN) equals the fp32-state kernel on the dequantized state
-    followed by the same fake quant: identical codes, angle, k and v; y within summation order;
-  - stochastic rounding (hash-based) is unbiased: the mean of many rounding draws approaches the value;
-  - the split fp32-state decode (q/k prep kernel + main kernel) is bit-identical to the fused kernel.
+  - pack / unpack == eval.state_decay row-scale RTN fake quant exactly, 4 / 8 / 16 bits;
+  - one decode step on packed state (RTN) == fp32-state kernel on dequantized state, then same fake
+    quant: identical codes, angle, k, v; y up to summation order;
+  - stochastic rounding (hash-based) unbiased: mean of many draws approaches value;
+  - split fp32-state decode (q/k prep kernel + main kernel) bit-identical to fused kernel.
 """
 
 from pathlib import Path
@@ -69,12 +69,12 @@ def test_step_rtn_matches_fake_quant(model, B, monkeypatch):
     for a, b in ((s_q.angle, s_f.angle), (s_q.k, s_f.k), (s_q.v, s_f.v)):
         assert mx.array_equal(a, b)
     err = float(mx.max(mx.abs((o_q - o_f).astype(mx.float32))) / mx.max(mx.abs(o_f.astype(mx.float32))))
-    assert err < 1e-2      # bf16 output; the y sums differ only in order (lane-contiguous columns)
+    assert err < 1e-2      # bf16 output; y sums differ only in order (lane-contiguous columns)
 
 
 def test_stochastic_rounding_unbiased(model, monkeypatch):
-    """Many steps whose input differs slightly (new hash seeds): the rounding error of each draw,
-    against that draw's own unquantized state, averages to ~0, with Bernoulli-sized spread."""
+    """Steps with slightly different inputs (new hash seeds): each draw's rounding error vs its own
+    unquantized state averages ~0, Bernoulli-sized spread."""
     cfg, p = model
     monkeypatch.setattr(Q, "STOCHASTIC", True)
     monkeypatch.setattr(Q, "_kernels", {})
@@ -93,7 +93,7 @@ def test_stochastic_rounding_unbiased(model, monkeypatch):
         _, s_f = M.mixer_step(cfg, p, pre, u, LayerState(st.angle, deq, st.k, st.v), M.NATIVE_BF16_K)
         delta = mx.max(mx.abs(s_f.ssm), axis=-1, keepdims=True) / 7
         errs.append((Q.unpack(s.ssm, lay, H, P, N) - s_f.ssm) / delta)
-    e = mx.stack(errs)                               # rounding error in units of the step
+    e = mx.stack(errs)                               # rounding error in units of quant step
     bias = float(mx.mean(mx.abs(mx.mean(e, axis=0))))
     assert bias < 0.05, bias                         # ~ sd / 16 for 256 draws; RTN keeps its sign
     assert 0.15 < float(mx.mean(mx.std(e, axis=0))) < 0.5   # Bernoulli noise, sd <= 1/2

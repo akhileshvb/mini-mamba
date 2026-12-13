@@ -1,16 +1,13 @@
 """Precision modes vs fp32 / fp64, SISO.
 
-native_bf16 / native_fp16 (weights and Linears natively in low precision) vs the MLX fp32 model.
-Tolerances come from the golden noise floor EPS (two CUDA bf16 paths: step_logits vs
-parallel_logits). native_bf16: tol = EPS, since EPS is the distance between two bf16 paths,
-sqrt(2)·σ_bf16, and one path vs the fp32 center is ~σ_bf16. native_fp16: tol = EPS/8 (unit roundoff
-2^-11 vs 2^-8; measured bf16/fp16 error ratio 6-9x). Within a mode the golden suite's tiers apply
-(ssm at the 5x accumulated tier, NLL max-abs at 2x EPS_ABS; raw angle and k drift reported only).
+native_bf16 / native_fp16 (weights, Linears in low precision) vs MLX fp32 model. EPS = golden step vs
+parallel logits, two bf16 paths, so sqrt(2)·σ_bf16; one path vs fp32 is ~σ_bf16, so native_bf16 tol = EPS.
+native_fp16 tol = EPS/8 (unit roundoff 2^-11 vs 2^-8). Golden suite tiers apply (ssm 5x, NLL max-abs
+2x EPS_ABS; raw angle / k drift info only).
 
-wrap_angles (angle state stored mod 2π), 2048 decode steps: equivalent to no wrap within 8·eps in
-fp32 (eps = torch fp32 vs fp64, as in test_mlx_parity.py); per-step increment error vs fp64 >= 4x
-smaller late in the sequence (an unwrapped |θ| ~ 6500 rad is stored to ~2.4e-4 rad); and the
-chunked prefill's wrapped per-chunk carry matches fp64 over 1024 tokens.
+wrap_angles (angle state mod 2π), 2048 decode steps: equals no wrap within 8·eps in fp32 (eps = torch
+fp32 vs fp64); late per-step increment error vs fp64 >= 4x smaller; chunked prefill's wrapped carry
+matches fp64 over 1024 tokens.
 """
 
 import math
@@ -64,7 +61,7 @@ def mode(request, fp32_model):
 
 
 def test_storage_dtypes(mode):
-    """2-D weights live in prec.dtype; small params, residual math and states stay fp32."""
+    """2-D weights in prec.dtype; small params, residual math, states stay fp32."""
     cfg, p32, p, prec, _ = mode
     for k, v in p.items():
         assert v.dtype == (prec.dtype if v.ndim == 2 else mx.float32), k
@@ -101,13 +98,9 @@ def _unrotate_k(st: M.LayerState) -> mx.array:
 
 
 def test_decode_64_steps(mode, floor):
-    """Chunked prefill of the golden 32-token prompt, then 64 steps fed the golden ids.
-
-    State statistics are aggregated over the 64 steps per layer (relRMS of the stacked steps), the
-    same kind of statistic as EPS itself (an aggregate over 64 positions). A max over 768 single-step
-    statistics, each over only 24x32 values, would probe the extreme tail, which EPS does not
-    describe. The worst single step is reported as info. Same rule for ssm, at the 5x accumulated
-    tier (the aggregation rule of tests/_golden_suite.py)."""
+    """Chunked prefill of golden 32-token prompt, then 64 steps fed golden ids. State errors aggregated
+    per layer over 64 steps, like EPS itself (single-step maxima probe a tail EPS doesn't describe);
+    worst single step as info. ssm at 5x tier."""
     cfg, p32, p, prec, s = mode
     ids = mx.array(np.load(GOLDEN / "decode_trimmed.npz")["all_ids"])
     _, _, c32 = M.forward_chunked(cfg, p32, ids[:, :N_PROMPT])
@@ -176,11 +169,9 @@ def test_forward_len(mode, floor, L):
 
 
 def test_compiled_decode(mode, floor):
-    """M.compile_step in the native mode: 64 decode steps (golden ids) vs the eager fp32 model,
-    same tolerance as the eager native step (test_decode_64_steps logits). Compiled and eager
-    native steps are bit-identical from the same cache; over many steps they drift apart at bf16
-    noise level (fused fp32 elementwise kernels differ at ~1e-7, then roundings flip), so the
-    check is distance to fp32, not to the eager native run."""
+    """Native-mode M.compile_step, 64 golden-id steps vs eager fp32, tol as test_decode_64_steps logits.
+    Vs fp32, not eager native: the two drift apart at bf16 noise over many steps (~1e-7 fused-kernel
+    differences flip roundings)."""
     cfg, p32, p, prec, s = mode
     ids = mx.array(np.load(GOLDEN / "decode_trimmed.npz")["all_ids"])
     _, _, c32 = M.forward_chunked(cfg, p32, ids[:, :N_PROMPT])
@@ -223,7 +214,7 @@ def ids():
 
 @pytest.fixture(scope="module")
 def runs(ids):
-    """{run: {step: (logits, [per-layer state dict])}} at checkpoints and the step before each."""
+    """{run: {step: (logits, [per-layer state dict])}} at checkpoints and step before each."""
     want = set(CHECKPOINTS) | {c - 1 for c in CHECKPOINTS if c > 0}
     out = {}
     cfg, p = M.load_model()
@@ -265,7 +256,7 @@ def test_wrap_is_equivalent_in_fp32(runs):
 
 
 def _inc_err(r, run, s, n_layer):
-    """Worst-layer RMS error (rad) of the step-s rotation increment θ_s - θ_{s-1} vs fp64."""
+    """Worst-layer RMS error (rad) of step-s rotation increment θ_s - θ_{s-1} vs fp64."""
     errs = []
     for i in range(n_layer):
         ours = r[run][s][1][i]["angle"] - r[run][s - 1][1][i]["angle"]

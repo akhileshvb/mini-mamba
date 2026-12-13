@@ -1,4 +1,4 @@
-"""Smoke tests for the building blocks the eval studies rely on (mamba3/quant.py, eval/*)."""
+"""Smoke tests for building blocks eval studies rely on (mamba3/quant.py, eval/*)."""
 
 from pathlib import Path
 
@@ -73,8 +73,7 @@ def test_residual_rotation_is_exact_in_fp32(siso):
 
 @pytest.mark.parametrize("model", ["siso-187m", "mimo-187m"])
 def test_state_dim_rotation_exact_only_off_the_rope_dims(model):
-    """(a) Hadamard on the 64 non-RoPE state dims is exact; (b) one over all 128 dims mixes the
-    rotary pairs and is not (measured max |Δ logit| ~1e-4 vs ~20 on a 256-token prefill)."""
+    """Hadamard on 64 non-RoPE state dims is exact; over all 128 it mixes rotary pairs and is not."""
     cfg, p = _weights(model)
     ids = _ids(cfg)
     a = Q.fp_equivalence(cfg, p, Q.state_dim_rotate(cfg, p, Q.plain_state_dims(cfg)), ids, decode_steps=4)
@@ -91,7 +90,7 @@ def test_build_real_kernels_match_fake_quant(siso):
     _, f32, _ = M.forward_chunked(cfg, fake, ids, prec=M.FP32)
     _, bf, _ = M.forward_chunked(cfg, real, ids, prec=M.NATIVE_BF16)
     rel = float(mx.sqrt(mx.mean((bf.astype(mx.float32) - f32) ** 2) / mx.mean(f32 ** 2)))
-    assert rel < 0.03          # the bf16-arithmetic floor (measured 0.008-0.01 on real text)
+    assert rel < 0.03          # bf16-arithmetic floor (0.008-0.01 on real text)
 
 
 def test_layer_budget_keeps_one_rank_per_layer():

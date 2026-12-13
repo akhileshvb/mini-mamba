@@ -76,16 +76,14 @@ def test_self_draft_accepts_everything(model):
     assert res.accepted == [4] * len(res.accepted)
 
 
-# --- multi-token decode kernel (mamba3/multistep.py) and the hybrid decoder -------------------------
-
 metal = pytest.mark.skipif(not mx.metal.is_available(), reason="needs Metal")
 
 
 @metal
 @pytest.mark.parametrize("prec", [M.FP32_K, M.NATIVE_BF16_K], ids=["fp32", "bf16"])
 def test_multistep_kernel_is_the_decode_kernel_looped(model, prec):
-    """On the same in_proj rows, one T-token call equals T decode-kernel calls bit for bit (the state
-    is rounded to its storage dtypes between tokens, as the cache stores it)."""
+    """Same in_proj rows: one T-token call == T decode-kernel calls bit for bit (state rounded to
+    storage dtypes between tokens, as cache stores it)."""
     from mamba3 import kernels as K
     from mamba3 import multistep as MS
     cfg, p = model
@@ -100,7 +98,7 @@ def test_multistep_kernel_is_the_decode_kernel_looped(model, prec):
     orig, s, ys = M._lin, st0, []
     try:
         for t in range(zx.shape[1]):
-            M._lin = lambda x, w, pr, _z=zx[:, t]: _z if w is w_in else x   # in_proj -> the given rows, out_proj -> identity
+            M._lin = lambda x, w, pr, _z=zx[:, t]: _z if w is w_in else x   # in_proj -> given rows, out_proj -> identity
             yt, s = K.mixer_step_fused(lc, p, pre, mx.zeros((2, cfg.d_model), prec.dtype), s, prec)
             ys.append(yt)
     finally:
@@ -133,14 +131,14 @@ def test_ngram_draft():
     ctx = [1, 2, 3, 4, 5, 9, 9, 1, 2, 3]
     assert S.ngram_draft(ctx, 3) == [4, 5, 9]
     assert S.ngram_draft(ctx, 3, ngram_min=4) == []
-    assert S.ngram_draft([1, 2, 3, 7, 1, 2, 3, 8, 1, 2, 3], 2) == [8, 1]    # the most recent match
+    assert S.ngram_draft([1, 2, 3, 7, 1, 2, 3, 8, 1, 2, 3], 2) == [8, 1]    # most recent match
 
 
 @metal
 @pytest.mark.parametrize("multistep", [True, False], ids=["multistep", "chunked"])
 def test_hybrid_matches_greedy(model, multistep):
-    """A draft with its own cfg and state (here the W4 copy, passed as a separate model), n-gram
-    rounds included (a repetitive prompt), fp32 kernels: exactly the target's greedy output."""
+    """Draft with own cfg and state (W4 copy as separate model), n-gram rounds included (repetitive
+    prompt), fp32 kernels: exactly target's greedy output."""
     cfg, p = model
     dec = S.HybridSpecDecoder(cfg, p, cfg, Q.quantize_params(p, bits=4), M.FP32_K, k_max=3, k_ngram=6,
                               ngram_min=2, multistep=multistep)
@@ -154,8 +152,8 @@ def test_hybrid_matches_greedy(model, multistep):
 
 @metal
 def test_hybrid_context_and_stop(model):
-    """Continuing a read context gives the same tokens as one long prompt (the n-gram lookup sees the
-    context too), and generation ends at the first stop token, keeping it."""
+    """Continuing a read context == one long prompt (n-gram lookup sees context too); generation ends
+    at first stop token, keeping it."""
     cfg, p = model
     dec = S.HybridSpecDecoder(cfg, p, cfg, Q.quantize_params(p, bits=8), M.FP32_K, k_max=3, k_ngram=6, ngram_min=2)
     rep = _ids(cfg, 12)
@@ -170,14 +168,14 @@ def test_hybrid_context_and_stop(model):
 def test_loop_guard():
     g = S.LoopGuard(3)
     assert g.feed([1, 2, 3, 4]) is None
-    assert g.feed([5, 2, 3, 4, 9]) == 3             # 2 3 4 again: stop at its last token
-    assert S.LoopGuard(2).feed([7, 7, 7]) == 2       # a period-1 loop
+    assert g.feed([5, 2, 3, 4, 9]) == 3             # 2 3 4 repeats: stop at its last token
+    assert S.LoopGuard(2).feed([7, 7, 7]) == 2       # period-1 loop
 
 
 @metal
 def test_hybrid_loop_stop(model):
-    """loop_stop ends the output where LoopGuard does on the full greedy output, however the rounds
-    split it (n-gram rounds on a repetitive prompt included)."""
+    """loop_stop ends output where LoopGuard does on full greedy output, however rounds split it
+    (incl. n-gram rounds on repetitive prompt)."""
     cfg, p = model
     dec = S.HybridSpecDecoder(cfg, p, cfg, Q.quantize_params(p, bits=8), M.FP32_K, k_max=3, k_ngram=6, ngram_min=2)
     rep = _ids(cfg, 12)
@@ -190,7 +188,7 @@ def test_hybrid_loop_stop(model):
 
 
 def test_hybrid_low_bit_draft_head_matches_greedy(model):
-    """A W4 draft lm_head with exact top-8 rescoring (draft_rows): the target's greedy output."""
+    """W4 draft lm_head with exact top-8 rescoring (draft_rows): target's greedy output."""
     cfg, p = model
     dq = Q.quantize_params(p, bits=8, lm_head_bits=4)
     dec = S.HybridSpecDecoder(cfg, p, cfg, dq, M.FP32_K, k_max=3, k_ngram=6, ngram_min=2,

@@ -24,14 +24,14 @@ def max_abs(ours, gold) -> float:
 
 
 def angle_rms(ours, gold) -> float:
-    """RMS circular distance in radians (angle states may differ by multiples of 2π)."""
+    """RMS circular distance, radians (angles may differ by multiples of 2π)."""
     a, b = _as_f64(ours), _as_f64(gold).reshape(_as_f64(ours).shape)
     d = torch.remainder(a - b + math.pi, 2 * math.pi) - math.pi
     return d.square().mean().sqrt().item()
 
 
 def unwrap_like(x, ref) -> torch.Tensor:
-    """Shift x by the multiple of 2π that brings it closest to ref (element-wise)."""
+    """Shift x by multiple of 2π bringing it closest to ref (element-wise)."""
     x, ref = _as_f64(x), _as_f64(ref).reshape(_as_f64(x).shape)
     return x - 2 * math.pi * torch.round((x - ref) / (2 * math.pi))
 
@@ -42,5 +42,5 @@ def check(name: str, metric: str, value: float, tol: float) -> None:
 
 
 def info(name: str, metric: str, value: float) -> None:
-    """Record a measured value that is reported but not asserted."""
+    """Record value reported but not asserted."""
     RESULTS.append((name, metric, value, float("nan")))

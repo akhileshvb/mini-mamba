@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-# Filled by tests via tests/_checks.py; printed at the end of the run.
+# filled via tests/_checks.py; printed at end of run
 from tests._checks import RESULTS  # noqa: E402
 
 

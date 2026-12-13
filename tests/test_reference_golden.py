@@ -1,4 +1,4 @@
-"""The golden suite (tests/_golden_suite.py) on the fp32 torch reference, SISO and MIMO."""
+"""Golden suite (tests/_golden_suite.py) on fp32 torch reference, SISO and MIMO."""
 
 import pytest
 

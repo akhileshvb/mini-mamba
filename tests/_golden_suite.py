@@ -1,98 +1,33 @@
-"""Golden checks against the official CUDA outputs, shared by every implementation.
+"""Golden checks vs official CUDA outputs, shared by every implementation.
 
-A test module binds this suite to an implementation by defining a module-scoped `backend`
-fixture returning an object with the interface below, then `from tests._golden_suite import *`.
-  - tests/test_reference_golden.py: the fp32 torch reference (TorchBackend below)
-  - tests/test_mlx_parity.py:       the MLX model under Precision CUDA_BF16
-Both run every test for SISO_SPEC and MIMO_SPEC (`spec_fixture`).
+Binding: module defines module-scoped `backend` fixture (interface below), then
+`from tests._golden_suite import *`. test_reference_golden.py binds fp32 torch reference (TorchBackend),
+test_mlx_parity.py MLX under CUDA_BF16. Every test runs for SISO_SPEC and MIMO_SPEC (`spec_fixture`).
+Tests run in pipeline order (embedding -> L0 in_proj -> B/C norm -> L0 step -> all layers/steps -> block
+outputs -> lm_head -> forward_len128), so first failure localizes bug.
 
-Checks run in pipeline order, so the first failure localizes the bug:
-  embedding -> layer-0 in_proj -> B/C norm -> layer-0 decode step 0 -> all layers, all
-  64 steps -> per-block out0/out1 -> lm_head input + logits -> forward_len128.
+Tolerances: multiples of CUDA's own noise floor, SISO decode_trimmed.npz step vs parallel logits:
+EPS_ABS = max|step_logits - parallel_logits|, EPS_REL = relRMS of same.
+  exact         bf16->fp32 upcast + gather: 0
+  single op     module fed golden input: relRMS <= EPS_REL/4 (one bf16 rounding ~EPS_REL/9)
+  end-to-end    own activations / logits: relRMS <= EPS_REL, max|Δlogit| <= EPS_ABS, |ΔNLL| <= 2*EPS_ABS
+  random tokens logits on random ids (MIMO decode): relRMS <= random_token_floor (max relRMS of torch
+                fp32 vs SISO random-id golden files); top-1 >= SISO min there; mean KL(golden || step)
+                <= 1.05x KL(golden || torch fp32 parallel) at same positions. Max-abs: info (heavy-tailed).
+  states        angle as rms rad (δ rad rotation ~ relative δ on q/k).
+                one step from golden states: all four <= EPS_REL.
+                own prefill/steps: angle integrates correlated bf16 error, grows ~linearly in t, so
+                assert per-step quantities: angle increment, de-rotated k, v <= EPS_REL; ssm and
+                prefill angle <= 5*EPS_REL (empirical). Raw angle / k drift: info.
+Per-position errors are heavy-tailed: state checks assert per-layer aggregate over positions,
+sqrt(Σ‖err‖² / Σ‖ref‖²), worst single position as info row (check_aggregated).
 
-Aggregation rule (every per-position check)
--------------------------------------------
-EPS is an aggregate over 64 positions x the vocab, so it bounds aggregates, not single positions:
-per-position errors are heavy-tailed (single positions of final_hidden reach 4-5e-2 vs ~1.1e-2
-aggregate, in both models). Every state check that compares positions (prefill + kept steps, or
-several cross steps) asserts, per layer and quantity, the error aggregated over its positions,
-sqrt(Σ‖err‖² / Σ‖ref‖²), and reports the worst single position as an info row
-(check_aggregated).
-
-Tolerances
-----------
-Every tolerance is a multiple of the CUDA reference's own noise floor, measured from
-decode_trimmed.npz (decode.npz with step states kept only at steps 0, 1, 15, 63). That file
-holds logits for the same 64 positions computed two ways with the same bf16 weights: the CuTe
-step kernel (`step_logits`) and one chunked forward (`parallel_logits`). Their disagreement is
-the noise in the "golden" numbers themselves:
-
-    EPS_ABS = max |step_logits - parallel_logits|        (logit units, ~0.31)
-    EPS_REL = ||step_logits - parallel_logits|| / ||parallel_logits||   (~0.021)
-
-An implementation should be no farther from either CUDA path than the two paths are from
-each other. That gives four tiers:
-
-  exact      bf16->fp32 upcast + gather: tol 0.
-  single op  one module fed the golden input: relRMS <= EPS_REL / 4. One bf16 rounding of
-             the CUDA output gives relRMS of at most 2^-8/sqrt(3) ~ 2.3e-3 (~EPS_REL/9), so
-             EPS_REL/4 is ~2x headroom. A formula error (eps, split order, bias) is O(1).
-  end-to-end activations and logits from our own forward: relRMS <= EPS_REL,
-             max|Δlogit| <= EPS_ABS, |ΔNLL| <= 2*EPS_ABS (NLL = logsumexp(l) - l_y moves by
-             at most 2*max|Δl|).
-  logits on random tokens: relRMS <= the random-token floor (fixture random_token_floor): the
-             max over the SISO random-id golden files within the 2048 training context
-             (forward_len{128,1024,2048}, logits_last32) of relRMS(torch fp32 reference, golden),
-             ~3.3e-2. EPS was measured on SISO's greedy decode, whose logits are larger and more
-             peaked; on random-token contexts the same CUDA rounding is a larger relative error
-             (SISO's own reference is 2.4-3.3e-2 from golden there). Applies wherever logits are
-             compared on random tokens (MIMO's decode). Max-abs on random tokens is heavy-tailed and
-             reported only; instead top-1 agreement >= the SISO min on the same files, and mean
-             KL(golden || our step path) <= 1.05 x KL(golden || torch fp32 parallel) at the
-             same positions (MIMO decode: the CUDA noise at those positions is 9.77e-4, above
-             the forward-file maxima: SISO 6.0e-4, MIMO 9.6e-4, which are reported).
-  states     angle: RMS circular error in radians. A rotation error of δ rad perturbs the
-             rotated q/k by relative ~δ, so it shares the relRMS scale.
-             - one step from golden states: all four states <= EPS_REL (less computation than
-               a full forward).
-             - our own prefill / 64 free-running steps: the decode angle state is an undamped
-               integrator. CUDA rounds in_proj's dd_dt/angles to bf16, and that per-token error
-               is correlated across tokens, so the raw angle error grows ~linearly in t. A fixed
-               tolerance on the raw angle would only encode the file's horizon. So we compare what each step computes:
-                 * angle increment θ_t - θ_{t-1}       <= EPS_REL (a current-token activation)
-                 * k de-rotated by its own angle state <= EPS_REL (= B_norm(B) + B_bias)
-                 * v (= x of the current token)        <= EPS_REL
-                 * ssm (decays with α, integrates the above) and prefill angle (fixed 32-token
-                   horizon): <= 5 * EPS_REL. The logit-level floor says nothing direct about
-                   these, so 5x is the one empirically chosen multiplier.
-               Raw angle and raw k drift are reported as info rows. The per-step logits
-               (end-to-end tier) are the real gate.
-
-MIMO (MIMO_SPEC): what differs, and why
-----------------------------------------
-The MIMO golden set (tests/golden/mimo-187m) has decode_mode="prefill_snapshots": there is no CUDA
-step kernel run (see README, known upstream issues). The "step" states are separate CUDA prefills
-of lengths 33, 34, 48, 96, and step_logits == parallel_logits by construction. Consequences:
-  * Floor. With one CUDA path there is no step-vs-parallel pair, so EPS is the SISO one. Why no
-    adjustment for R = 4: the floor is set by bf16 rounding of activations, and the backbone
-    (Linears, norms, MLP, residual) rounds at the same places; inside the mixer, the R per-rank
-    terms are rounded independently and summed, which does not grow the relative error of the sum.
-    Check: torch fp32 vs MIMO golden logits is 0.0094 (text) / 0.0098 (one decode step) vs 0.0153
-    for SISO decode, so the SISO EPS is not tight for MIMO.
-  * Greedy check (05d) does not apply: the decode tokens are a fixed sequence of random ids, so the
-    decode logits use the random-token floor.
-  * Raw prefill angle / ssm. MIMO's layer 11 rotates ~2.4 rad per token (rms), so after 32 tokens
-    the unwrapped angle is ~77 rad and a 0.4% relative (bf16-level) integration error is 0.34 rad;
-    ssm, stored in the rotated frame, inherits it (17% raw). The fixed 5x EPS rad tier assumes
-    SISO-sized angles. What a frame drift cannot change is ssm de-rotated by its own angle
-    (only relative angles θ_s - θ_t remain; see eval/angles.py `offset`): that is asserted at
-    5x EPS for both models ("ssm_unrot"); raw angle / ssm are info rows for MIMO.
-  * The length-32 golden snapshot is unreliable (README "Known upstream issues",
-    scripts/mimo_golden_consistency.py): stepping our step() from it gives a 1-token angle error
-    3-11x the 33->34 error in layers 4-11, and the excess does not grow with span length (a fixed
-    offset of that run, not our increment). So the angle increment is asserted on 33->34 only, the
-    cross step from the length-33 state is the CUDA anchor for MIMO decode (asserted in full), and
-    the cross step from the length-32 state is info only.
+MIMO: golden "step" states are CUDA prefills of lengths 33, 34, 48, 96 (no step kernel run), so
+step_logits == parallel_logits and EPS is SISO's. Decode tokens are random ids: random-token tier, no
+greedy check. Large per-token rotation makes raw angle / ssm frame drift, so those are info; ssm de-rotated
+by own angle (only relative angles remain, eval/angles.py `offset`) asserted at 5*EPS_REL for both models.
+Length-32 snapshot unreliable (README, scripts/mimo_golden_consistency.py): angle increment asserted on
+33->34 only; cross step from length 33 asserted, from length 32 info only.
 
 Backend interface (all tensors returned as torch tensors; states as reference_torch.LayerState):
   name: str; cfg: Config
@@ -126,13 +61,13 @@ N_PROMPT, N_STEPS = 32, 64
 
 @dataclass(frozen=True)
 class GoldenSpec:
-    """Which checkpoint and golden set a binding runs against, and what that golden set supports."""
+    """Checkpoint and golden set a binding runs against, and what that set supports."""
     model: str                      # "siso-187m" | "mimo-187m"
-    decode_mode: str                # "step" (CUDA step kernel) | "prefill_snapshots" (see docstring)
+    decode_mode: str                # "step" (CUDA step kernel) | "prefill_snapshots" (see module docstring)
     decode_tokens: str              # "greedy" (SISO) | "random" (MIMO: fixed random ids)
     assert_raw_prefill_state: bool  # raw angle / ssm at the 5x tier (SISO); else info rows
-    angle_inc_steps: tuple          # steps where the angle increment vs golden is asserted
-    # one-step cross checks from golden states: (from tag, to tag, token index, reliable golden source?)
+    angle_inc_steps: tuple          # steps where angle increment vs golden is asserted
+    # one-step cross checks from golden states: (src tag, dst tag, token index, golden src reliable?)
     cross_steps: tuple
 
     @property
@@ -193,7 +128,7 @@ def key(name: str) -> str:
 
 
 def spec_fixture(mlx: bool = False):
-    """A module-scoped `spec` fixture over SISO and MIMO, skipping a model whose files are missing."""
+    """Module-scoped `spec` fixture over SISO and MIMO; skips model whose files are missing."""
     @pytest.fixture(scope="module", params=[SISO_SPEC, MIMO_SPEC], ids=lambda s: s.model)
     def spec(request):
         s = request.param
@@ -213,7 +148,7 @@ def decode_npz(spec):
 
 @pytest.fixture(scope="module")
 def floor():
-    """EPS from the SISO golden step-vs-parallel pair (the only two-path pair; see MIMO notes)."""
+    """EPS from SISO golden step-vs-parallel pair (only two-path pair; see MIMO in module docstring)."""
     d = np.load(GOLDEN / "decode_trimmed.npz")
     sl = d["step_logits"].astype(np.float64)
     pl = d["parallel_logits"].astype(np.float64)
@@ -224,8 +159,8 @@ RANDOM_FLOOR_LENS = (128, 1024, 2048)
 
 
 def kl_and_top1(ours, gold) -> tuple[float, float]:
-    """Mean over positions of KL(softmax(gold) || softmax(ours)), and the fraction of positions
-    whose argmax agrees. ours, gold: (positions, V) logits."""
+    """Mean KL(softmax(gold) || softmax(ours)) over positions, and top-1 agreement fraction.
+    ours, gold: (positions, V) logits."""
     a = torch.log_softmax(_as_f64(ours), -1)
     g = torch.log_softmax(_as_f64(gold).reshape(a.shape), -1)
     kl = (g.exp() * (g - a)).sum(-1).mean().item()
@@ -233,9 +168,8 @@ def kl_and_top1(ours, gold) -> tuple[float, float]:
 
 
 def _random_floor(spec: "GoldenSpec") -> dict:
-    """torch fp32 reference vs `spec`'s random-id golden files inside the 2048 training context
-    (forward_len{128,1024,2048}, logits_last32): max relRMS, max mean KL(golden || ours), min top-1
-    agreement. ~30 s."""
+    """torch fp32 reference vs `spec`'s random-id golden files within 2048 training context
+    (forward_len{128,1024,2048}, logits_last32): max relRMS, max mean KL(golden || ours), min top-1. ~30 s."""
     cfg, p = R.load_model(spec.torch_weights)
     rel, kl, top1 = {}, {}, {}
     for L in RANDOM_FLOOR_LENS:
@@ -251,15 +185,13 @@ def _random_floor(spec: "GoldenSpec") -> dict:
 
 @pytest.fixture(scope="session")
 def random_token_floor():
-    """Tolerances for logits on random-token contexts (see "Logits on random tokens"), from the
-    SISO random-id golden files."""
+    """Tolerances for logits on random-token contexts, from SISO random-id golden files."""
     return _random_floor(SISO_SPEC)
 
 
 @pytest.fixture(scope="session")
 def mimo_random_token_floor():
-    """The same measurement on MIMO's own random-id golden files: MIMO's CUDA noise floor. Used for
-    the MIMO decode KL (see "Logits on random tokens")."""
+    """Same on MIMO's own random-id golden files (MIMO's CUDA noise floor); MIMO decode KL reported vs it."""
     return _random_floor(MIMO_SPEC)
 
 
@@ -272,7 +204,7 @@ def text(backend, spec):
 
 @pytest.fixture(scope="module")
 def decode_run(backend, decode_npz):
-    """Our prefill on the 32-token prompt, then 64 single-token steps fed the golden ids."""
+    """Our prefill on 32-token prompt, then 64 single-token steps fed golden ids."""
     ids = decode_npz["all_ids"]
     prefill_logits, states = backend.prefill(ids[:, :N_PROMPT])
     prefill_states = states
@@ -290,26 +222,26 @@ def golden_states(npz, tag: str, cfg) -> list[R.LayerState]:
 
 
 def unrotate_k(cfg, k, angle) -> torch.Tensor:
-    """Undo the data-dependent RoPE on k (B, R, H, N) using angle (B, H, S)."""
+    """Undo data-dependent RoPE on k (B, R, H, N) using angle (B, H, S)."""
     return R.rotate(cfg, torch.as_tensor(k).double(), -torch.as_tensor(angle).double()[:, None])
 
 
 def unrotate_ssm(cfg, ssm, angle) -> torch.Tensor:
-    """ssm (B, H, P, N) de-rotated along N by its own angle state (B, H, S). The state is
-    Σ_s decay·x_s⊗R(θ_s)k_s, so R(-θ_t)·state depends only on relative angles θ_s - θ_t:
-    unchanged by any drift common to all tokens' angles."""
+    """ssm (B, H, P, N) de-rotated along N by own angle state (B, H, S). State is
+    Σ_s decay·x_s⊗R(θ_s)k_s, so R(-θ_t)·state depends only on θ_s - θ_t:
+    unchanged by drift common to all tokens' angles."""
     return R.rotate(cfg, torch.as_tensor(ssm).double(), -torch.as_tensor(angle).double()[:, :, None])
 
 
 def _sq(a, b) -> tuple[float, float]:
-    """(Σ|a-b|², Σ|b|²): the parts of relRMS, so errors can be aggregated over positions."""
+    """(Σ|a-b|², Σ|b|²): relRMS parts, so errors aggregate over positions."""
     a = _as_f64(a)
     b = _as_f64(b).reshape(a.shape)
     return float((a - b).square().sum()), float(b.square().sum())
 
 
 def _sq_angle(a, b) -> tuple[float, float]:
-    """(Σ circular err², count): the parts of an rms-rad error."""
+    """(Σ circular err², count): rms-rad parts."""
     a, b = torch.as_tensor(a).double(), torch.as_tensor(np.asarray(b)).double().reshape(torch.as_tensor(a).shape)
     d = torch.remainder(a - b + math.pi, 2 * math.pi) - math.pi
     return float(d.square().sum()), float(d.numel())
@@ -317,8 +249,8 @@ def _sq_angle(a, b) -> tuple[float, float]:
 
 def state_error_parts(cfg, ours: R.LayerState, ours_prev_angle, npz, tag: str, prev_tag: str | None,
                       layer: int) -> dict:
-    """Error parts for one layer's state at one position, keyed by: angle_inc, k_unrot, v, ssm,
-    ssm_unrot, k_raw (relRMS parts) and angle_raw (rms-rad parts)."""
+    """Error parts for one layer's state at one position: angle_inc, k_unrot, v, ssm, ssm_unrot, k_raw
+    (relRMS parts), angle_raw (rms-rad parts)."""
     g = {f: npz[f"{tag}__L{layer}_{f}"] for f in STATE_FIELDS}
     out = {
         "k_unrot": _sq(unrotate_k(cfg, ours.k, ours.angle), unrotate_k(cfg, g["k"], g["angle"])),
@@ -346,11 +278,9 @@ def state_errors(cfg, ours, ours_prev_angle, npz, tag, prev_tag, layer) -> dict:
 
 
 def check_aggregated(name: str, rows: dict, metric: str, tol: float, assert_it: bool = True) -> None:
-    """The aggregation rule for per-position checks. rows: {layer: [(position label, parts)]}.
-
-    Per layer, the error aggregated over its positions (sqrt(Σ err² / Σ ref²)) is asserted against
-    tol, layers in order so the first failing layer localizes. The worst layer's aggregate is
-    recorded as the check; the worst single (layer, position) is reported as info."""
+    """Per-position check. rows: {layer: [(position label, parts)]}. Per-layer aggregate
+    sqrt(Σ err² / Σ ref²) asserted against tol, layers in order so first failing layer localizes.
+    Worst layer's aggregate recorded as the check; worst single (layer, position) as info."""
     agg = {}
     for layer, items in rows.items():
         e, r = sum(p[0] for _, p in items), sum(p[1] for _, p in items)
@@ -375,10 +305,10 @@ def test_02_layer0_in_proj(backend, text, floor):
     z, rec, _, _ = text
     pre = "backbone.layers.0.mixer"
     n = backend.name
-    # Isolated: the golden (bf16) input through our in_proj.
+    # isolated: golden (bf16) input through our in_proj
     iso = backend.iso_in_proj(z[key(f"{pre}.in_proj.in0")])
     check(f"[{n}] L0 in_proj (golden input)", "relRMS", rel_rms(iso, z[key(f"{pre}.in_proj.out0")]), floor["rel"] / 4)
-    # End-to-end: our own normed input (fused add+norm of the embedding).
+    # end-to-end: own normed input (fused add+norm of embedding)
     check(f"[{n}] L0 mixer input = norm(emb)", "relRMS", rel_rms(rec[f"{pre}.in0"], z[key(f"{pre}.in0")]), floor["rel"])
     check(f"[{n}] L0 in_proj (own input)", "relRMS", rel_rms(rec[f"{pre}.in_proj.out0"], z[key(f"{pre}.in_proj.out0")]), floor["rel"])
 
@@ -395,11 +325,10 @@ def test_03_layer0_bc_norm(backend, text, floor, which):
 
 
 def _cross_steps(backend, npz, spec, floor, layers):
-    """One step() from golden states `src` on all_ids[tok], compared with golden `dst`, for every
-    cross step in the spec. For MIMO, `dst` comes from the CUDA prefill kernel, so this is our step
-    vs CUDA prefill (the only CUDA-anchored check of MIMO decode). Reliable cross steps are asserted
-    (all four states <= EPS, aggregated per layer over the reliable ones); an unreliable golden
-    source (MIMO's length-32 snapshot, see README) is reported as info only."""
+    """One step() from golden states `src` on all_ids[tok] vs golden `dst`, per spec cross step. MIMO
+    `dst` is CUDA prefill, so our step vs CUDA prefill (only CUDA anchor of MIMO decode). Reliable ones
+    asserted (all four states <= EPS, aggregated per layer); unreliable source (MIMO length-32
+    snapshot, see README) info only."""
     rows = {}
     for src, dst, tok, reliable in spec.cross_steps:
         _, states = backend.step(npz["all_ids"][:, tok], golden_states(npz, src, backend.cfg))
@@ -418,11 +347,7 @@ def _cross_steps(backend, npz, spec, floor, layers):
 
 
 def test_04_layer0_step0_from_golden_prefill(backend, decode_npz, floor, spec):
-    """Isolates the step update: golden states in, one token, compare states out.
-
-    Layer 0's input depends only on the token (embedding -> norm), so this does not depend
-    on any other layer.
-    """
+    """Isolates step update: golden states in, one token, states out. L0 input depends only on token."""
     _cross_steps(backend, decode_npz, spec, floor, [0])
 
 
@@ -431,9 +356,9 @@ def test_05a_all_layers_step0_from_golden_prefill(backend, decode_npz, floor, sp
 
 
 def _own_rows(backend, decode_npz, decode_run):
-    """{quantity: {layer: [(position label, parts)]}} for our prefill state and our free-running
-    states at every step kept in the golden file. The angle increment needs the previous golden
-    state, so it exists only at steps 0 (vs prefill) and those whose step - 1 is kept."""
+    """{quantity: {layer: [(position label, parts)]}} for our prefill and free-running states at each
+    kept golden step. Angle increment needs previous golden state: only step 0 (vs prefill) and steps
+    whose step - 1 is kept."""
     _, prefill_states, step_states, _ = decode_run
     kept = [int(s) for s in decode_npz["kept_steps"]]
     positions = [("prefill", "prefill", prefill_states, None, None)]
@@ -452,9 +377,8 @@ def _own_rows(backend, decode_npz, decode_run):
 
 
 def test_05b_all_layers_token_local_states(backend, decode_npz, decode_run, floor, spec):
-    """What each step computes from the current token, from our own prefill + free-running steps:
-    k de-rotated, v, angle increment. <= EPS, aggregated per layer over positions (prefill and the
-    kept steps; for the increment, spec.angle_inc_steps)."""
+    """Token-local quantities from own prefill + free-running steps: de-rotated k, v, angle increment
+    <= EPS, aggregated per layer over positions (increment: spec.angle_inc_steps only)."""
     rows = _own_rows(backend, decode_npz, decode_run)
     n = backend.name
     check_aggregated(f"[{n}] own run: k de-rotated", rows["k_unrot"], "relRMS", floor["rel"])
@@ -472,10 +396,9 @@ def test_05b_all_layers_token_local_states(backend, decode_npz, decode_run, floo
 
 
 def test_05c_all_layers_integrated_states(backend, decode_npz, decode_run, floor, spec):
-    """Integrated states from our own prefill + free-running steps. ssm de-rotated <= 5x EPS
-    (aggregated per layer over positions). SISO also asserts raw ssm (aggregated) and the raw
-    prefill angle (one snapshot, the fixed 32-token horizon); for MIMO those are info rows (frame
-    drift, see "MIMO"). Raw angle / k drift over the steps are info rows."""
+    """Integrated states from own prefill + free-running steps: de-rotated ssm <= 5x EPS (per-layer
+    aggregate). Raw ssm and raw prefill angle asserted for SISO, info for MIMO (frame drift). Raw
+    angle / k drift over steps: info."""
     rows = _own_rows(backend, decode_npz, decode_run)
     n, raw = backend.name, spec.assert_raw_prefill_state
     check_aggregated(f"[{n}] own run: ssm de-rotated", rows["ssm_unrot"], "relRMS", 5 * floor["rel"])
@@ -488,9 +411,8 @@ def test_05c_all_layers_integrated_states(backend, decode_npz, decode_run, floor
 
 
 def test_05d_step_logits(backend, decode_npz, decode_run, floor, spec, request):
-    """step_logits[s] predicts position 32+s. [0] comes from the prefill; [s>=1] from our step s-1.
-    MIMO: no step kernel run, so compare with parallel_logits only; its decode tokens are random
-    ids, so the relRMS tolerance is the random-token floor (see "Logits on random tokens")."""
+    """step_logits[s] predicts position 32+s: [0] from prefill, [s>=1] from our step s-1. MIMO: no step
+    kernel run, so vs parallel_logits only, random-token relRMS floor (decode tokens are random ids)."""
     prefill_logits, _, _, our_steps = decode_run
     ours = torch.cat([prefill_logits[0, -1:], our_steps[:-1]])  # (64, V)
     n = backend.name
@@ -510,8 +432,8 @@ def test_05d_step_logits(backend, decode_npz, decode_run, floor, spec, request):
 
 @pytest.fixture(scope="module")
 def decode_parallel_kl(spec):
-    """KL(golden parallel_logits || torch fp32 exact parallel forward) at the 64 decode positions:
-    the CUDA noise at exactly the positions test_05e scores (scripts/mimo_golden_consistency.py)."""
+    """KL(golden parallel_logits || torch fp32 parallel forward) at 64 decode positions: CUDA noise at
+    exactly the positions test_05e scores (scripts/mimo_golden_consistency.py)."""
     cfg, p = R.load_model(spec.torch_weights)
     d = np.load(spec.dir / "decode_trimmed.npz")
     ids = torch.from_numpy(d["all_ids"][:, :N_PROMPT + N_STEPS - 1].astype(np.int64))
@@ -522,14 +444,10 @@ def decode_parallel_kl(spec):
 
 
 def test_05e_decode_logits_distribution(backend, decode_npz, decode_run, floor, spec, request):
-    """The 64 decode positions vs parallel_logits beyond relRMS. Greedy tokens (SISO):
-    max|Δlogit| <= EPS_ABS. Random tokens (MIMO): max-abs is reported only (heavy-tailed on random
-    contexts). Asserted: (1) mean KL(golden || our step path) <= 1.05 x KL(golden || torch fp32
-    exact parallel forward) at the same positions (fixture decode_parallel_kl): the step path may
-    not add more than 5% to the CUDA noise there; (2) our own step path vs our own parallel forward
-    of the same ids: relRMS <= EPS_REL; (3) top-1 agreement with golden >= the SISO random-token
-    min. The KL against the forward-file floors (random_token_floor, mimo_random_token_floor) is
-    reported."""
+    """64 decode positions vs parallel_logits beyond relRMS. Greedy (SISO): max|Δlogit| <= EPS_ABS.
+    Random tokens (MIMO): (1) mean KL(golden || step) <= 1.05x decode_parallel_kl (step path adds <= 5%
+    to CUDA noise); (2) own step path vs own parallel forward relRMS <= EPS_REL; (3) top-1 >= SISO
+    random-token min. Max-abs (heavy-tailed) and KL vs forward-file floors: info."""
     prefill_logits, _, _, our_steps = decode_run
     ours = torch.cat([prefill_logits[0, -1:], our_steps[:-1]])
     par = decode_npz["parallel_logits"].astype(np.float32)
@@ -561,7 +479,7 @@ def test_06_block_outputs(backend, text, floor):
 
 
 def test_06b_layer0_submodules(backend, text, floor):
-    """Remaining layer-0 submodule outputs, for localization if test_06 fails at L0."""
+    """Remaining L0 submodule outputs, to localize test_06 failure at L0."""
     z, rec, _, _ = text
     pre = "backbone.layers.0"
     for n in ("mixer.out_proj.in0", "mixer.out0", "mlp.in0", "mlp.fc1.out0", "mlp.fc2.in0", "mlp.out0"):

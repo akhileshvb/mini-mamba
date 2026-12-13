@@ -30,8 +30,8 @@ def _hidden(cfg, p, seed, L=256):
 
 @pytest.mark.parametrize("bits,k", [(8, 16), (6, 32), (4, 32)])
 def test_certified_argmax_is_exact(model, bits, k):
-    """Wherever it certifies, the token is the exact fp32 argmax; at 8 bits nearly always (random-token
-    inputs give flat logits, the hardest case for the bound)."""
+    """Certified tokens are exact fp32 argmax; at 8 bits nearly all certify (random-token inputs give
+    flat logits, hardest case for bound)."""
     cfg, p = model
     W = p["lm_head.weight"]
     head = C.CertifiedHead.from_features(W, np.array(_hidden(cfg, p, 0)), k=k, bits=bits, max_cand=64)

@@ -1,12 +1,11 @@
 """State checkpoints (mamba3/statecodec.py).
 
-  - the bit packer round-trips every width;
-  - the allocation is non-increasing along a head's components, keeps the top one, and grows with the gain;
-  - decode(encode(cache)) has the original shapes and dtypes, is deterministic, and its error falls as
-    theta falls (near-lossless at a tiny theta), while the file grows;
-  - a fresh (all-zero) state survives;
-  - on a real state, the checkpoint is much smaller than the state and the model continues from it
-    with nearly the same predictions.
+  - bit packer round-trips every width;
+  - allocation non-increasing along head's components, keeps top one, grows with gain;
+  - decode(encode(cache)) keeps shapes and dtypes, is deterministic, error falls as theta falls
+    (near-lossless at tiny theta) while file grows;
+  - fresh (all-zero) state survives;
+  - real state: checkpoint much smaller than state, model continues from it with nearly same predictions.
 """
 
 from pathlib import Path
@@ -118,7 +117,7 @@ def test_real_state_continues():
     prec = M.NATIVE_BF16_K
     cfg, p = M.load_model(path, prec=prec)
     ids = np.random.default_rng(0).integers(1000, 30000, size=(1, 320))
-    ids[0, 160:288] = ids[0, 16:144]                       # a repeat, so the state matters
+    ids[0, 160:288] = ids[0, 16:144]                       # repeat, so state matters
     _, _, cache = M.forward_chunked(cfg, p, mx.array(ids[:, :256]), prec=prec, logits=False)
     blob = SC.encode(cache, np.load(gf), theta=1e-3)
     assert len(blob) * 10 < SC.dense_bytes(cache)

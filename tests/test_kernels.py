@@ -1,13 +1,10 @@
-"""Fused Metal kernels (mamba3/kernels.py) vs the op-by-op MLX path, SISO and MIMO.
+"""Fused Metal kernels (mamba3/kernels.py) vs op-by-op MLX path, SISO and MIMO.
 
-The kernels reassociate sums (simd reductions, 8x8 MMA tiles, chunk length 32 // R rows instead of
-cfg.chunk_size), so they are not bit-exact. Tolerances:
-  - one mixer call in fp32: relRMS <= 1e-5 (measured 1e-7 .. 5e-6; fp32 rounding of a 128-term dot
-    is ~1e-7 relative, a 1024-token scan accumulates to a few 1e-6);
-  - whole-model outputs: within PARITY_FACTOR x the reference's own reassociation noise floor
-    (fp32: ref chunked with chunk_size / 2 vs ref; decode: eager vs compiled ref step), the same
-    idea as tests/test_mlx_parity.py. In bf16 the floor is set by bf16 rounding flips and is ~1e-2.
-Fallbacks (emulation flags, quant hooks, record) must be bit-identical to the op-by-op path.
+Kernels reassociate sums (simd reductions, 8x8 MMA tiles, 32 // R-row chunks), so not bit-exact:
+  - one fp32 mixer call: relRMS <= 1e-5 (1024-token scan accumulates a few 1e-6);
+  - whole model: <= PARITY_FACTOR x reference's own reassociation floor (prefill: chunk_size / 2 vs
+    default; decode: eager vs compiled step).
+Fallbacks (emulation flags, quant hooks, record) must be bit-identical to op-by-op path.
 """
 
 import os
@@ -73,7 +70,7 @@ def test_decode_mixer_matches_reference(fp32):
 
 @pytest.mark.parametrize("L", [2, 15, 16, 17, 70, 300])
 def test_chunk_scan_matches_reference(fp32, L):
-    """The default scan, ragged lengths, from a cached state (the carried k/v/ssm enter through S'_{-1})."""
+    """Default scan, ragged lengths, from cached state (carried k/v/ssm enter through S'_{-1})."""
     cfg, p = fp32
     assert K.prefill_scan(cfg) == "mma_qk"
     cache = _prefilled(cfg, p, M.FP32)
@@ -88,8 +85,7 @@ def test_chunk_scan_matches_reference(fp32, L):
 
 @pytest.mark.parametrize("mode", ["mma", "scalar"])
 def test_other_scans_match_reference(fp32, mode, monkeypatch):
-    """The non-default chunk scans: MMA on materialized q/k, and scalar (the fallback when
-    32 % R != 0, e.g. a rank-3 layer). The default (q/k inside the MMA scan) is tested above."""
+    """Non-default scans: MMA on materialized q/k, and scalar (fallback when 32 % R != 0)."""
     cfg, p = fp32
     monkeypatch.setattr(K, "PREFILL_SCAN", mode)
     cache = _prefilled(cfg, p, M.FP32)
@@ -116,7 +112,7 @@ def test_full_forward_within_noise_floor(fp32):
 @pytest.mark.parametrize("prec,prec_k", [(M.FP32, M.FP32_K), (M.NATIVE_BF16, M.NATIVE_BF16_K)],
                          ids=["fp32", "native_bf16"])
 def test_decode_64_steps_within_noise_floor(model, prec, prec_k):
-    """Teacher-forced (same tokens into both), compiled, batch 2; vs the eager-vs-compiled floor."""
+    """Teacher-forced, compiled, batch 2; vs eager-vs-compiled floor."""
     cfg, p = _load(model, prec)
     ids = _ids(cfg, 2, 128 + 64, seed=3)
     _, _, cache = M.forward_chunked(cfg, p, ids[:, :128], prec=prec, logits=False)
@@ -135,8 +131,8 @@ def test_decode_64_steps_within_noise_floor(model, prec, prec_k):
 
 
 def test_rank_truncated_mimo():
-    """Per-layer ranks 1..4 (eval/rank.py truncate_layers): R is a kernel template parameter; a rank-3
-    layer takes the scalar scan (32 % 3 != 0), the others the default MMA scan."""
+    """Per-layer ranks 1..4 (eval/rank.py truncate_layers; R is kernel template param): rank 3 takes
+    scalar scan (32 % 3 != 0), others default MMA scan."""
     from eval.rank import truncate_layers
     cfg, p = _load(MIMO, M.FP32)
     keep = [[0, 1, 2, 3], [0], [1, 2], [0, 2, 3]] * (cfg.n_layer // 4)
@@ -151,14 +147,13 @@ def test_rank_truncated_mimo():
     _, s1, _ = M.step(c, q, tok, k1, M.FP32_K)
     _, s2, _ = M.step(c, q, tok, k2, M.FP32)                        # prefill reassociation floor
     _, s3, _ = M.compile_step(c, q, M.FP32)(tok, k0)                 # decode reassociation floor
-    # kernel prefill + kernel decode stack both reassociations: compare with the sum of the two floors
+    # kernel prefill + decode stack both reassociations: compare with sum of both floors
     assert rel(s1, s0) <= PARITY_FACTOR * (rel(s2, s0) + rel(s3, s0))
 
 
 def test_fallbacks_are_bit_identical(fp32):
-    """Where the kernels do not apply, Precision.kernels changes nothing: the whole model under the
-    CUDA emulation flags; the mixer (step and chunked) under quant hooks or record. (The block norms
-    stay on mx.fast.rms_norm with quant hooks: those hooks do not touch the norms.)"""
+    """Where kernels don't apply, Precision.kernels changes nothing: whole model under CUDA emulation
+    flags; mixer (step, chunked) under quant hooks or record (block norms untouched by these hooks)."""
     cfg, p = fp32
     ids = _ids(cfg, 1, 24)
     emu = replace(M.CUDA_BF16, name="cuda_bf16_k", kernels=True)
@@ -184,14 +179,12 @@ def test_pipelined_generation_matches_sync(fp32):
     b = G.generate(cfg, p, ids, 24, prec=M.FP32_K, pipelined=True)
     c = G.generate(cfg, p, ids, 24, prec=M.FP32, pipelined=True)
     assert np.array_equal(a, b)
-    assert np.array_equal(b, c)       # fp32: kernels and op-by-op give the same greedy tokens here
+    assert np.array_equal(b, c)       # fp32: kernels and op-by-op give same greedy tokens here
 
-
-# ---------------------------------------------------------------- with the deploy pipeline's transforms
 
 def _deploy(model, bits=4):
-    """mamba3/quant.py build: RTN block Linears, online residual Hadamard, x Hadamard (as the MIMO
-    deploy model uses), W8 tied vocab. Returns (cfg, fake fp32 params, real QWeight params)."""
+    """mamba3/quant.py build as deployed: RTN block Linears, residual + x Hadamard, W8 tied vocab.
+    Returns (cfg, fake fp32 params, real QWeight params)."""
     from mamba3 import quant as Q
     cfg, p = _load(model, M.FP32)
     fake, real = Q.build(cfg, p, None, bits, "rtn", hadamard=True, xrot=True, vocab_bits=8)
@@ -200,8 +193,8 @@ def _deploy(model, bits=4):
 
 @pytest.mark.parametrize("model", MODELS)
 def test_x_rotation(model):
-    """MIMO undoes x_rot right after in_proj: fused, fp32 parity. SISO keeps x rotated through the SSM:
-    falls back, bit-identical."""
+    """MIMO undoes x_rot right after in_proj: fused, fp32 parity. SISO keeps x rotated through SSM:
+    fallback, bit-identical."""
     cfg, fake, _ = _deploy(model)
     pre = "backbone.layers.6.mixer"
     cache = _prefilled(cfg, fake, M.FP32)
@@ -221,8 +214,8 @@ def test_x_rotation(model):
 
 @pytest.mark.parametrize("model", MODELS)
 def test_quantized_deploy_model_within_noise_floor(model):
-    """Real W4 QWeights (mx.quantized_matmul) + residual / x Hadamard, native bf16: teacher-forced
-    compiled decode and the prefill logits, vs the op-by-op path's own reassociation floors."""
+    """Real W4 QWeights + residual / x Hadamard, native bf16: prefill logits and teacher-forced
+    compiled decode vs op-by-op reassociation floors."""
     cfg, _, real = _deploy(model)
     ids = _ids(cfg, 2, 128 + 32, seed=5)
     _, l0, cache = M.forward_chunked(cfg, real, ids[:, :128], prec=M.NATIVE_BF16)
@@ -243,8 +236,8 @@ def test_quantized_deploy_model_within_noise_floor(model):
 
 
 def test_scan_inputs_from_the_kernel_path(fp32):
-    """With `scan` (speculative-decoding rollback), the kernel path fills the same per-token Scan as the
-    op-by-op path, and M.state_at on it rebuilds the state after every token."""
+    """With `scan` (spec-decoding rollback), kernel path fills same per-token Scan as op-by-op, and
+    M.state_at rebuilds state after every token."""
     cfg, p = fp32
     cache = _prefilled(cfg, p, M.FP32, B=1)
     ids = _ids(cfg, 1, 9, seed=4)

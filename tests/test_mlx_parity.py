@@ -1,28 +1,15 @@
-"""Tests for the MLX port (mamba3/model.py).
+"""MLX port (mamba3/model.py) tests, SISO and MIMO.
 
-Every test runs for SISO and MIMO.
-A. Golden: MLX under Precision CUDA_BF16 runs the exact checks and tolerances of
-   tests/_golden_suite.py (shared with test_reference_golden.py). For MIMO, CUDA_BF16 emulates the
-   step-path roundings but not the TileLang prefill kernel's internal bf16 operands.
-B. Parity: MLX fp32 vs the torch reference in fp32, per op and end to end.
-C. Chunked prefill vs loop prefill (both MLX).
+A. Golden: MLX under CUDA_BF16 runs tests/_golden_suite.py. MIMO: CUDA_BF16 emulates step-path roundings,
+   not TileLang prefill kernel's internal bf16 operands.
+B. Parity: MLX fp32 vs torch reference fp32, per op and end to end.
+C. Chunked vs loop prefill (both MLX).
 D. Quant hook points.
-E. CUDA_BF16 is at least as close to golden as the fp32 torch reference.
+E. CUDA_BF16 vs fp32 torch reference, distance to golden.
 
-Tolerance for B and C (fp32 vs fp32)
-------------------------------------
-Derived per tensor from the torch reference itself, which also runs in fp64:
-
-    eps = relRMS(torch_fp32, torch_fp64)       (fp32 rounding error of an IEEE fp32 evaluation)
-    tol = 8 * eps
-
-If MLX's error against exact is at most c * eps, the triangle inequality gives
-||mlx - torch32|| <= (1 + c) * eps. Measured c (MLX-vs-fp64 / torch32-vs-fp64) is 0.4-3.2. The
-high end is the chunked prefill, which reassociates sums: per-chunk cumsum of log-decays,
-exp of differences, two-level accumulation. So 8 leaves ~2x headroom over the worst observed c.
-eps is 0 only where both computations are exact (embedding gather); then tol is 0. For NLL, the
-same rule is applied to max-abs differences. Typical eps is 1e-7..3e-5 relRMS (largest for k/ssm
-late in decode, where fp32 resolution of the ~200 rad unwrapped angle dominates).
+B/C tolerance, per tensor: tol = 8 * eps, eps = relRMS(torch_fp32, torch_fp64) (max-abs for NLL).
+If MLX's error vs exact is c * eps, ||mlx - torch32|| <= (1 + c) * eps; measured c up to 3.2 (chunked
+prefill reassociates sums), so 8 is ~2x headroom. eps = 0 (tol 0) only where both are exact (embedding).
 """
 
 import mlx.core as mx
@@ -76,7 +63,7 @@ def torch64(spec):
 
 
 def parity(name: str, ours, t32, t64, metric: str = "relRMS") -> None:
-    """Assert MLX fp32 is within PARITY_FACTOR x eps of torch fp32 (eps = torch fp32 vs fp64)."""
+    """MLX fp32 within PARITY_FACTOR x eps of torch fp32 (eps = torch fp32 vs fp64)."""
     a, b, c = to_np(ours), to_np(t32), to_np(t64)
     a = a.reshape(b.shape)
     if metric == "relRMS":
@@ -88,7 +75,7 @@ def parity(name: str, ours, t32, t64, metric: str = "relRMS") -> None:
 
 
 class MLXBackend:
-    """Adapter for tests/_golden_suite.py. Text/prefill use the chunked path, as CUDA did."""
+    """Adapter for tests/_golden_suite.py. Text/prefill use chunked path, as CUDA did."""
 
     def __init__(self, cfg, p, prec: M.Precision):
         self.cfg, self.p, self.prec = cfg, p, prec
@@ -126,11 +113,9 @@ def backend(mlx_model):
     return MLXBackend(*mlx_model, M.CUDA_BF16)
 
 
-# The suite's end-to-end logit checks compare against EPS = distance between the two CUDA bf16
-# paths. A bf16-emulating implementation is a third such path (see test_E02), so its distance to
-# golden sits AT that floor by construction and exceeds it on some metrics. Kept visible as
-# non-strict xfails rather than loosened. (Wrappers, so the shared suite functions used by
-# test_reference_golden.py stay unmarked.)
+# EPS = distance between two CUDA bf16 paths; bf16 emulation is a third (see test_E02), so sits AT
+# floor and exceeds it on some metrics. Non-strict xfails, not loosened; wrappers keep shared suite
+# functions (used by test_reference_golden.py) unmarked.
 _BF16_AT_FLOOR = ("bf16 emulation is a third CUDA-like path: expected ~1x EPS, not <= EPS "
                   "(tests/test_mlx_parity.py::test_E02)")
 
@@ -163,7 +148,7 @@ def torch_text_records(torch32, torch64, spec):
 
 
 def test_B01_per_op_linear_and_norms(mlx_model, torch32, torch64, torch_text_records):
-    """Each op fed the same (torch fp32) input."""
+    """Each op fed same (torch fp32) input."""
     cfg, p = mlx_model
     _, recs = torch_text_records
     rec = recs["32"][0]
@@ -187,8 +172,7 @@ def test_B01_per_op_linear_and_norms(mlx_model, torch32, torch64, torch_text_rec
 
 @pytest.mark.parametrize("angle_scale", [1.0, 250.0])
 def test_B02_per_op_rotate(mlx_model, angle_scale):
-    """Rotation (the model's convention: pairwise SISO, halves MIMO), including the large
-    unwrapped angles decode reaches (~±220 rad by step 63)."""
+    """Rotation (pairwise SISO, halves MIMO), incl. large unwrapped angles decode reaches (~±220 rad)."""
     cfg, _ = mlx_model
     g = torch.Generator().manual_seed(0)
     t = torch.randn(4, cfg.mimo_rank, 24, 128, generator=g)
@@ -199,14 +183,14 @@ def test_B02_per_op_rotate(mlx_model, angle_scale):
 
 
 def test_B03_per_op_mixer_and_model_step(mlx_model, torch32, torch64, decode_npz):
-    """One mixer step and one full model step from a nonzero state (torch prefill of the prompt)."""
+    """One mixer step and one model step from nonzero state (torch prefill of prompt)."""
     cfg, p = mlx_model
     ids = torch.from_numpy(decode_npz["all_ids"])
     states = {}
     for tag, (c, tp) in (("32", torch32), ("64", torch64)):
         _, _, states[tag] = R.forward(c, tp, ids[:, :N_PROMPT], logits=False)
     tok = ids[:, N_PROMPT]
-    # mixer_step on layer 0 (its input depends only on the token)
+    # layer 0: input depends only on token
     pre = "backbone.layers.0"
     u32 = R.rms_norm(torch32[1]["backbone.embedding.weight"][tok], torch32[1][f"{pre}.norm.weight"], 1e-5)
     s32, s64 = states["32"][0].clone(), states["64"][0].clone()
@@ -216,7 +200,6 @@ def test_B03_per_op_mixer_and_model_step(mlx_model, torch32, torch64, decode_npz
     parity("op mixer_step out", om, o32, o64)
     for f in STATE_FIELDS:
         parity(f"op mixer_step state.{f}", getattr(sm, f), getattr(s32, f), getattr(s64, f))
-    # full model_step
     c32 = [s.clone() for s in states["32"]]
     c64 = [s.clone() for s in states["64"]]
     _, l32 = R.model_step(cfg, torch32[1], tok, c32)
@@ -245,7 +228,7 @@ def test_B04_text_forward(mlx_model, torch_text_records, path):
 
 @pytest.fixture(scope="module")
 def parity_decode(mlx_model, torch32, torch64, decode_npz):
-    """Prefill 32 + 64 steps in MLX fp32 (chunked prefill) and in torch fp32/fp64 (loop)."""
+    """Prefill 32 + 64 steps in MLX fp32 (chunked prefill) and torch fp32/fp64 (loop)."""
     cfg, p = mlx_model
     ids = decode_npz["all_ids"]
     runs = {}
@@ -269,7 +252,7 @@ def parity_decode(mlx_model, torch32, torch64, decode_npz):
 
 
 def test_B05_decode_64_steps_states(mlx_model, parity_decode):
-    """Every state, every layer, every step. Fails at the first (step, layer, field) over tol."""
+    """Every state, layer, step; fails at first (step, layer, field) over tol."""
     cfg, _ = mlx_model
     worst = (0.0, None)
     for s in range(N_STEPS):
@@ -294,8 +277,7 @@ def test_B06_decode_64_steps_logits(parity_decode):
 
 
 def test_B08_compiled_decode_64_steps(mlx_model, parity_decode, decode_npz):
-    """M.compile_step (mx.compile'd decode) on the same 64 steps from the same chunked prefill:
-    states and logits vs torch fp32 under the same 8*eps rule as the eager step (B05/B06)."""
+    """M.compile_step on same 64 steps from same chunked prefill, 8*eps rule as eager step (B05/B06)."""
     cfg, p = mlx_model
     ids = decode_npz["all_ids"]
     cs = M.compile_step(cfg, p)
@@ -343,7 +325,7 @@ def test_B07_forward_len(mlx_model, torch32, torch64, spec, L):
     W32, W64 = torch32[1]["lm_head.weight"], torch64[1]["lm_head.weight"]
     n32 = _nll_from_hidden(f32[0], W32, tid[0])
     n64 = _nll_from_hidden(f64[0], W64, tid[0])
-    nm = _nll_from_hidden(to_t(fm)[0], W32, tid[0])  # same fp32 lm_head for both, so only the hidden differs
+    nm = _nll_from_hidden(to_t(fm)[0], W32, tid[0])  # same fp32 lm_head, so only hidden differs
     parity(f"len{L} nll", nm, n32, n64, metric="maxabs")
 
 
@@ -359,8 +341,7 @@ def torch_len128_states(torch32, torch64, spec):
 
 @pytest.mark.parametrize("chunk_size", [64, 16, 128])
 def test_C01_chunked_vs_loop(mlx_model, torch_len128_states, chunk_size):
-    """Both are fp32 evaluations of the same function, so the same 8*eps rule applies, with eps
-    from the torch fp32-vs-fp64 run on the same 128 tokens."""
+    """Both fp32 evaluations of same function: 8*eps, eps from torch fp32 vs fp64 on same 128 tokens."""
     cfg, p = mlx_model
     ids, t = torch_len128_states
     fl, _, cl = M.forward_loop(cfg, p, mx.array(ids), logits=False)
@@ -376,8 +357,7 @@ def test_C01_chunked_vs_loop(mlx_model, torch_len128_states, chunk_size):
 
 
 def test_C02_chunked_vs_loop_ragged_and_from_cache(mlx_model, torch32, torch64):
-    """Length 70 (not a multiple of 64), starting from a 40-token cache. Same 8*eps rule, with eps
-    from torch fp32 vs fp64 on the identical 40 + 70 run."""
+    """Length 70 (not multiple of 64) from 40-token cache; 8*eps, eps from torch on same 40 + 70 run."""
     cfg, p = mlx_model
     ids_np = np.random.default_rng(0).integers(0, cfg.vocab_size, (1, 40 + 70))
     ids = mx.array(ids_np)
@@ -398,9 +378,8 @@ def test_C02_chunked_vs_loop_ragged_and_from_cache(mlx_model, torch32, torch64):
 
 
 def test_C03_bf16_chunked_vs_loop_divergence_reported(mlx_model):
-    """Not an equivalence test. Under bf16 rounding, 1e-6 fp32 differences between two algorithms
-    flip roundings and the flips cascade, so loop vs chunked diverge to the CUDA step-vs-parallel
-    level. That is the same mechanism that sets EPS. Reported only. Equivalence is tested in fp32."""
+    """Info only: under bf16, tiny fp32 differences flip roundings and cascade, so loop vs chunked
+    diverge to CUDA step-vs-parallel level (same mechanism as EPS). Equivalence tested in fp32."""
     cfg, p = mlx_model
     ids = mx.array(np.random.default_rng(0).integers(0, cfg.vocab_size, (1, 110)))
     _, _, c0 = M.forward_loop(cfg, p, ids[:, :40], prec=M.CUDA_BF16, logits=False)
@@ -432,8 +411,7 @@ def test_D01_identity_quant_is_bit_exact(mlx_model):
 
 
 def test_D02_coarse_angle_quant_changes_outputs_only_downstream(mlx_model):
-    """A 0.25-step uniform quantizer on layer 3's angles slice: layers 0-2 stay bit-exact,
-    layer 3 onward and the logits change."""
+    """0.25-step quantizer on L3 angles: layers 0-2 stay bit-exact, L3 onward and logits change."""
     cfg, p = mlx_model
     ids = mx.array(np.random.default_rng(1).integers(0, cfg.vocab_size, (1, 22)))
     coarse = M.QuantConfig(rules=[("backbone.layers.3.mixer.in_proj.angles", lambda x: mx.round(x * 4) / 4)])
@@ -449,7 +427,7 @@ def test_D02_coarse_angle_quant_changes_outputs_only_downstream(mlx_model):
 
 
 def test_D03_state_write_hook_applies_to_cache(mlx_model):
-    """A state-write hook changes the stored cache value (here: ssm zeroed at layer 5)."""
+    """State-write hook changes stored cache (ssm zeroed at layer 5)."""
     cfg, p = mlx_model
     ids = mx.array(np.random.default_rng(1).integers(0, cfg.vocab_size, (1, 22)))
     zero = M.QuantConfig(rules=[("backbone.layers.5.mixer.state.ssm", mx.zeros_like)])
@@ -465,11 +443,9 @@ def torch_backend(spec):
 
 
 def test_E01_bf16_beats_fp32_where_inputs_are_bit_identical(mlx_model, torch_backend, decode_npz, spec):
-    """Emulated rounding reproduces CUDA when the values being rounded are bit-identical to CUDA's:
-    single ops on golden inputs, and layer 0 of a decode step from golden states (layer 0's input
-    is embedding -> norm, exact in bf16). Here CUDA_BF16 must beat fp32. The decode-step part needs
-    golden states from the CUDA step kernel (SISO); MIMO's come from the TileLang prefill kernel,
-    whose internal roundings are not emulated."""
+    """CUDA_BF16 must beat fp32 where rounded values are bit-identical to CUDA's: single ops on golden
+    inputs, L0 of decode step from golden states. Step part asserted only for SISO (MIMO golden states
+    come from TileLang prefill, whose internal roundings aren't emulated)."""
     cfg, p = mlx_model
     ours = MLXBackend(cfg, p, M.CUDA_BF16)
     z = np.load(spec.dir / "layers_text.npz")
@@ -488,7 +464,7 @@ def test_E01_bf16_beats_fp32_where_inputs_are_bit_identical(mlx_model, torch_bac
         check(f"[bf16 vs fp32 error] {name}: bf16 {e_o:.1e} / fp32 {e_r:.1e}", "ratio", e_o / e_r, 1.0)
     for f in STATE_FIELDS:
         gold = decode_npz[f"step000__L0_{f}"]
-        err = angle_rms if f == "angle" else rel_rms   # circular: MIMO's golden angles are wrapped
+        err = angle_rms if f == "angle" else rel_rms   # circular: MIMO golden angles are wrapped
         e_o, e_r = err(getattr(st_ours[0], f), gold), err(getattr(st_ref[0], f), gold)
         name = f"[bf16 vs fp32 error] L0 step000 {f}: bf16 {e_o:.1e} / fp32 {e_r:.1e}"
         if spec.decode_mode == "step":
@@ -498,11 +474,9 @@ def test_E01_bf16_beats_fp32_where_inputs_are_bit_identical(mlx_model, torch_bac
 
 
 def test_E02_bf16_vs_fp32_end_to_end_reported(mlx_model, torch_backend, decode_npz, spec):
-    """End to end, emulated rounding cannot beat fp32. Within about one layer, CUDA's values differ
-    from ours by more than half a bf16 ulp (hardware tanh/exp approximations, internal bf16
-    operands). From then on each emulated rounding is an independent noise draw, so a bf16 path
-    sits ~sqrt(2) x farther from golden than fp32 does, like CUDA step vs parallel
-    (0.021 ~ sqrt(2) x 0.015). Reported, not asserted."""
+    """Info only. End to end, emulated rounding can't beat fp32: within ~1 layer CUDA's values differ
+    by > half bf16 ulp (hardware tanh/exp, internal bf16 operands), then each rounding is independent
+    noise, so bf16 path sits ~sqrt(2)x farther from golden than fp32, like CUDA step vs parallel."""
     cfg, p = mlx_model
     ours, ref = MLXBackend(cfg, p, M.CUDA_BF16), torch_backend
     z = np.load(spec.dir / "layers_text.npz")

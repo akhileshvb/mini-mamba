@@ -1,12 +1,12 @@
 """Composable context caches (mamba3/compose.py).
 
-  - a segment appended to the state it was recorded after gives back the state the model reached (all layers);
-  - appended to a different context it is exact in layer 0, SISO and MIMO, whether it was recorded from a
-    blank or a warm state (this checks the decay, the rotation and the open trapezoid write);
+  - segment appended to state it was recorded after gives back model's state (all layers);
+  - appended to different context: exact in layer 0, SISO and MIMO, recorded from blank or warm state
+    (checks decay, rotation, open trapezoid write);
   - join is append's associativity: append(append(c, a), b) == append(c, join(a, b));
-  - pack / unpack round-trip and are much smaller than the segment;
-  - on text, a segment recorded after a warm preamble carries an earlier document through, and one
-    recorded from a blank state loses most of it (the reason for the preamble).
+  - pack / unpack round-trip, much smaller than segment;
+  - on text, segment recorded after warm preamble carries earlier document through; one recorded from
+    blank state loses most of it (reason for preamble).
 """
 
 from pathlib import Path
@@ -73,7 +73,7 @@ def test_layer0_exact_after_any_context(name, warm):
     want = run(cfg, p, b, ctx)
     got = C.append(cfg, p, ctx, seg)
     close(got[0], want[0], 2e-3)
-    assert rel(want[-1].ssm, got[-1].ssm) > 0.05          # and it is an approximation above layer 0
+    assert rel(want[-1].ssm, got[-1].ssm) > 0.05          # approximate above layer 0
 
 
 def test_join_is_associative():
@@ -121,7 +121,7 @@ def test_warm_segment_keeps_the_earlier_document():
     warm = run(cfg, p, pre)
     ctx = run(cfg, p, a, warm)
 
-    def recall(cache):                                     # re-read the start of a, score the rest of it
+    def recall(cache):                                     # re-read start of a, score rest of it
         fh = M.forward_chunked(cfg, p, mx.array(a[:, :256]), cache=cache, prec=PREC, logits=False)[0]
         lg = fh[:, 95:-1].astype(mx.float32) @ E.T
         tgt = mx.array(a[:, 96:256])
@@ -131,6 +131,6 @@ def test_warm_segment_keeps_the_earlier_document():
     gone = recall(run(cfg, p, b, warm))
     warm_seg = recall(C.append(cfg, p, ctx, C.segment(cfg, p, b, warm, PREC)[0]))
     blank_seg = recall(C.append(cfg, p, ctx, C.segment(cfg, p, b, None, PREC)[0]))
-    assert true < gone - 0.3                                # the model does remember a
+    assert true < gone - 0.3                                # model does remember a
     assert warm_seg < true + 0.5 * (gone - true), (true, warm_seg, blank_seg, gone)
     assert blank_seg > warm_seg + 0.1, (true, warm_seg, blank_seg, gone)
